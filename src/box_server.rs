@@ -23,6 +23,12 @@ const MAX_RECORDED_BODY: usize = 64 * 1024;
 /// 受け付ける本文の最大バイト数。超えたら、それ以上読まずに413を返す。
 const MAX_BODY: usize = 16 * 1024 * 1024;
 
+/// accept が失敗したときの待ち時間（倍々で増やす）。
+const ACCEPT_WAIT_MIN: std::time::Duration = std::time::Duration::from_millis(100);
+const ACCEPT_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(1);
+/// accept の失敗を標準エラーへ書く間隔（最初の失敗と、以後この回数ごと）。
+const ACCEPT_REPORT_EVERY: u32 = 100;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -268,9 +274,25 @@ pub fn serve(config: Config) -> io::Result<()> {
             out: Mutex::new(io::stdout()),
         });
         shared.emit(boxes::READY_LINE);
+        let mut failures: u32 = 0;
+        let mut wait = ACCEPT_WAIT_MIN;
         loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                continue;
+            let stream = match listener.accept().await {
+                Ok((stream, _)) => {
+                    failures = 0;
+                    wait = ACCEPT_WAIT_MIN;
+                    stream
+                }
+                Err(e) => {
+                    // すぐに繰り返さず、待ってから再試行する。標準出力は記録の行だけなので、理由は標準エラーへ書く。
+                    if failures % ACCEPT_REPORT_EVERY == 0 {
+                        eprintln!("box: 接続を受け付けられません（{}回目）: {e}", failures + 1);
+                    }
+                    failures = failures.saturating_add(1);
+                    tokio::time::sleep(wait).await;
+                    wait = (wait * 2).min(ACCEPT_WAIT_MAX);
+                    continue;
+                }
             };
             let shared = shared.clone();
             tokio::spawn(async move {
