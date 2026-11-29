@@ -433,8 +433,28 @@ pub fn parse_list(xml: &str) -> Result<ListPage, String> {
     if truncated && next_token.is_none() {
         return Err("IsTruncatedがtrueなのにNextContinuationTokenが無い応答".into());
     }
+    let mut keys = Vec::new();
+    let contents = Regex::new(r"(?s)<Contents>(.*?)</Contents>").expect("固定の正規表現");
+    let key_re = Regex::new(r"(?s)<Key>(.*?)</Key>").expect("固定の正規表現");
+    let mut blocks = 0usize;
+    for block in contents.captures_iter(xml) {
+        blocks += 1;
+        let found: Vec<_> = key_re.captures_iter(&block[1]).collect();
+        if found.len() != 1 {
+            return Err("Keyが1つではないContentsがある応答".into());
+        }
+        keys.push(unescape_xml(&found[0][1]));
+    }
+    let key_count = element("KeyCount").into_iter().next();
+    if let Some(count) = key_count
+        && count.trim().parse::<usize>().ok() != Some(blocks)
+    {
+        return Err(format!(
+            "KeyCount（{count}）とContentsの数（{blocks}）が合わない応答"
+        ));
+    }
     Ok(ListPage {
-        keys: element("Key"),
+        keys,
         truncated,
         next_token,
     })
@@ -641,7 +661,7 @@ pub fn evaluate(
     // 中身を読めていないオブジェクトがあるときは、無いことを判定しない。
     let full_content = full && objects.len() == all_objects;
     let count = objects.len();
-    let listed: usize = selected.iter().map(|r| r.listed).sum();
+    let listed: usize = selected.iter().map(|r| r.listed.max(r.objects.len())).sum();
     let buckets = selected
         .iter()
         .map(|r| r.bucket.as_str())
@@ -1209,6 +1229,36 @@ mod tests {
             ev(Expectation::NotEqual, &reads, "X"),
             Observed::NotObserved
         );
+        assert_eq!(ev(Expectation::Nonzero, &reads, ""), Observed::Pass);
+        assert_eq!(ev(Expectation::Zero, &reads, ""), Observed::Fail);
+    }
+
+    #[test]
+    fn list_contents_must_match_keys() {
+        let wrap = |body: &str| {
+            format!("<ListBucketResult><IsTruncated>false</IsTruncated>{body}</ListBucketResult>")
+        };
+        assert!(parse_list(&wrap("<Contents><Size>1</Size></Contents>")).is_err());
+        assert!(parse_list(&wrap("<Contents><Key>a</Key><Key>b</Key></Contents>")).is_err());
+        assert!(
+            parse_list(&wrap(
+                "<KeyCount>2</KeyCount><Contents><Key>a</Key></Contents>"
+            ))
+            .is_err()
+        );
+        let ok = parse_list(&wrap(
+            "<KeyCount>1</KeyCount><Contents><Key>a</Key></Contents>",
+        ))
+        .unwrap();
+        assert_eq!(ok.keys, vec!["a"]);
+    }
+
+    #[test]
+    fn old_json_count_uses_objects() {
+        let json = r#"{"service":"s3","bucket":"images","performed":true,"complete":true,"objects":[{"key":"k","bytes":1,"sha256":"x","server_side_encryption":null}],"detail":""}"#;
+        let r: ObjectStorageRead = serde_json::from_str(json).unwrap();
+        assert_eq!(r.listed, 0);
+        let reads = [r];
         assert_eq!(ev(Expectation::Nonzero, &reads, ""), Observed::Pass);
         assert_eq!(ev(Expectation::Zero, &reads, ""), Observed::Fail);
     }
