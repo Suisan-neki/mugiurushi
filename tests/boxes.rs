@@ -727,6 +727,10 @@ fn tap_name_clash_is_allowed_when_no_tap_is_made() {
     second["role"] = "other".into();
     containers["services"].as_array_mut().unwrap().push(second);
     containers["egress"] = "allowed".into();
-    let r = recipe_from(containers, vec![]).unwrap();
+    let r = recipe_from(containers, vec![exit_check()]).unwrap();
     validate_recipe(&r).unwrap();
+}
+
+fn exit_check() -> serde_json::Value {
+    serde_json::json!({"id": "c1", "scope": "ログ", "method": "container_log", "expect": "contains", "text": "ready"})
 }
