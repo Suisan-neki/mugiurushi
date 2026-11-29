@@ -105,6 +105,12 @@ pub struct Service {
     pub web_build: Option<crate::prepared_web::WebBuild>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
+    /// イメージの ENTRYPOINT を差し替える。最初の要素を `docker run --entrypoint` に渡し、
+    /// 残りの要素をイメージ名の後ろ・`command` の前に置く。moto のイメージのように ENTRYPOINT が
+    /// 決まっていて `command` では別のプログラムに差し替えられないイメージで、同じイメージの中の
+    /// 別のプログラム（例: python3）を動かすために使う。指定しなければイメージの ENTRYPOINT のまま。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entrypoint: Vec<String>,
     pub ready: ReadyCheck,
     pub ready_timeout_ms: u64,
     /// DBの役割のコンテナの種類。指定のない設定はMariaDBとして読み、保存するときも省く。
@@ -136,6 +142,25 @@ pub struct ContainerSpec {
     /// 対象の手前の中継を、プロトコルを解釈する中継に置き換える指定。DBへ送った文の並びを記録する。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<RelaySetting>,
+    /// 依存先の代用（#256）。宣言すると、代用のコンテナを `services` の後ろに足し、
+    /// 役割が app のコンテナへ接続先の環境変数を渡す。`MAX_SERVICES` は広げた後の数で数える。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub substitutes: Vec<crate::substitute::Substitute>,
+}
+
+/// 代用の宣言と、基盤が行ったバケットの作成の記録。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubstituteRecord {
+    pub kind: crate::substitute::SubstituteKind,
+    pub service: String,
+    pub image: String,
+    pub buckets: Vec<String>,
+    /// 基盤がバケットをすべて作れたか。
+    pub buckets_created: bool,
+    pub detail: String,
+    /// 代用では確かめていないこと。
+    #[serde(default)]
+    pub unconfirmed: Vec<String>,
 }
 
 /// プロトコルを解釈する中継を置く対象と、その中継に行わせること。
@@ -268,6 +293,12 @@ pub struct ContainerPhase {
     pub database_reads_before: Vec<crate::browser::DatabaseRead>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub http_reads: Vec<crate::http_probe::HttpRead>,
+    /// 代用の宣言と、バケットの作成の記録。代用を使わない試行にはない。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub substitutes: Vec<SubstituteRecord>,
+    /// 試行の操作の後に、基盤が代用のS3から直接読んだ結果。操作していない試行では空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub object_storage: Vec<crate::object_storage::ObjectStorageRead>,
     pub detail: String,
     /// 追跡する値を、操作の前後にDBの文字列型の列から探した結果。記録のみで、判定には使わない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -433,6 +464,8 @@ pub struct Session {
     relay: Option<(RelaySetting, Vec<crate::relay::Tracked>)>,
     /// 固定したコミットの写し。コンテナへ置くファイルは、ここから読む。
     source: Option<PathBuf>,
+    /// 代用の宣言と、バケットの作成の記録。
+    substitutes: Vec<SubstituteRecord>,
 }
 
 struct Running {
@@ -536,15 +569,31 @@ fn token(value: &str, what: &str, max: usize) -> io::Result<()> {
     Ok(())
 }
 
+fn substitute_credentials() -> crate::object_storage::Credentials {
+    crate::object_storage::Credentials {
+        access_key_id: crate::substitute::ACCESS_KEY_ID.to_string(),
+        secret_access_key: crate::substitute::SECRET_ACCESS_KEY.to_string(),
+        region: crate::substitute::REGION.to_string(),
+    }
+}
+
+/// 代用の宣言を検査し、代用のコンテナを足した一覧に既存の検査を行う。
+/// コンテナの件数の上限は、足した後の数で数える。
 pub fn validate_spec(spec: &ContainerSpec) -> io::Result<()> {
-    if spec.services.is_empty() || spec.services.len() > MAX_SERVICES {
+    crate::substitute::validate(&spec.substitutes, &spec.services)?;
+    let services = crate::substitute::expand(&spec.services, &spec.substitutes);
+    validate_services(spec, &services)
+}
+
+fn validate_services(spec: &ContainerSpec, services: &[Service]) -> io::Result<()> {
+    if services.is_empty() || services.len() > MAX_SERVICES {
         return Err(invalid(format!(
             "コンテナは1〜{MAX_SERVICES}件で指定してください"
         )));
     }
     let mut names = std::collections::BTreeSet::new();
     let mut databases = 0;
-    for service in &spec.services {
+    for service in services {
         if let Some(build) = &service.web_build {
             crate::prepared_web::validate(build)?;
         }
@@ -604,10 +653,13 @@ pub fn validate_spec(spec: &ContainerSpec) -> io::Result<()> {
         if service.env.len() > 32
             || service.volumes.len() > 8
             || service.command.len() > 16
+            || service.entrypoint.len() > 16
             || service
                 .command
                 .iter()
+                .chain(&service.entrypoint)
                 .any(|a| a.len() > 1024 || a.contains('\0'))
+            || service.entrypoint.iter().any(String::is_empty)
         {
             return Err(invalid("コンテナの環境変数・ボリューム・引数が多すぎます"));
         }
@@ -627,7 +679,7 @@ pub fn validate_spec(spec: &ContainerSpec) -> io::Result<()> {
         for name in &service.start_after {
             if name == &service.name
                 || !waits.insert(name.as_str())
-                || !spec.services.iter().any(|s| &s.name == name)
+                || !services.iter().any(|s| &s.name == name)
             {
                 return Err(invalid(format!(
                     "コンテナ {} の start_after は、ほかのコンテナの名前を重複なく指定してください",
@@ -681,7 +733,7 @@ pub fn validate_spec(spec: &ContainerSpec) -> io::Result<()> {
         .iter()
         .flat_map(|s| [s.name.clone(), format!("{}-real", s.name)])
         .collect();
-    for service in &spec.services {
+    for service in services {
         for alias in &service.aliases {
             if !taken.insert(alias.clone()) {
                 return Err(invalid(format!(
@@ -716,7 +768,7 @@ pub fn validate_spec(spec: &ContainerSpec) -> io::Result<()> {
             ));
         }
     }
-    start_order(&spec.services)?;
+    start_order(&services)?;
     Ok(())
 }
 
@@ -1053,7 +1105,8 @@ impl Session {
         source: Option<&Path>,
     ) -> io::Result<Self> {
         validate_spec(spec)?;
-        if source.is_none() && spec.services.iter().any(|s| !s.files.is_empty()) {
+        let services = crate::substitute::expand(&spec.services, &spec.substitutes);
+        if source.is_none() && services.iter().any(|s| !s.files.is_empty()) {
             return Err(invalid(
                 "コンテナへ置くファイルの出所（固定したコミットの写し）がありません",
             ));
@@ -1080,6 +1133,19 @@ impl Session {
             cleaned: false,
             relay: spec.relay.clone().map(|setting| (setting, values)),
             source: source.map(Path::to_path_buf),
+            substitutes: spec
+                .substitutes
+                .iter()
+                .map(|sub| SubstituteRecord {
+                    kind: sub.kind,
+                    service: sub.service.clone(),
+                    image: crate::substitute::MOTO_IMAGE.to_string(),
+                    buckets: sub.buckets.clone(),
+                    buckets_created: false,
+                    detail: "まだ起動していない".to_string(),
+                    unconfirmed: crate::substitute::unconfirmed(std::slice::from_ref(sub)),
+                })
+                .collect(),
         };
         let mut create = vec!["network", "create", "--label", "eel.managed=1"];
         let label = format!("eel.trial={trial}");
@@ -1112,7 +1178,7 @@ impl Session {
             session.edge = edge;
         }
         let mut volume_names = std::collections::BTreeSet::new();
-        for service in &spec.services {
+        for service in &services {
             for volume in &service.volumes {
                 if volume_names.insert(volume.name.as_str()) {
                     let full = format!("eel-{trial}-{}", volume.name);
@@ -1129,10 +1195,13 @@ impl Session {
                 }
             }
         }
-        for service in start_order(&spec.services)? {
+        for service in start_order(&services)? {
             match session.run(service) {
                 Ok(()) => {
                     if session.services.last().is_some_and(|s| !s.ready) {
+                        break;
+                    }
+                    if !session.create_substitute_buckets(&service.name) {
                         break;
                     }
                 }
@@ -1143,6 +1212,68 @@ impl Session {
             }
         }
         Ok(session)
+    }
+
+    /// 準備できたコンテナが代用なら、宣言したバケットを作る。作れなかったときは、そのコンテナを
+    /// 準備できなかったものとして理由を記録し、偽を返す（以降のコンテナを起動しない）。
+    fn create_substitute_buckets(&mut self, name: &str) -> bool {
+        let Some(index) = self.substitutes.iter().position(|r| r.service == name) else {
+            return true;
+        };
+        let credentials = substitute_credentials();
+        let buckets = self.substitutes[index].buckets.clone();
+        let result = self
+            .port_of(name)
+            .and_then(|port| crate::object_storage::create_buckets(port, &buckets, &credentials));
+        match result {
+            Ok(()) => {
+                let record = &mut self.substitutes[index];
+                record.buckets_created = true;
+                record.detail = format!("バケット {} を作った", buckets.join("、"));
+                true
+            }
+            Err(error) => {
+                let reason = format!("代用のバケットを作れなかった: {error}");
+                self.substitutes[index].detail = reason.clone();
+                if let Some(running) = self.services.iter_mut().find(|s| s.spec.name == name) {
+                    running.ready = false;
+                    running.detail = reason;
+                }
+                false
+            }
+        }
+    }
+
+    /// 代用ごと・バケットごとに、基盤が一覧と中身を直接読む。操作した試行の後に呼ぶ。
+    /// 読めなかったものは、読み出しの記録の `complete` を偽にして返す（「無い」とは扱わない）。
+    pub fn read_object_storage(&self) -> Vec<crate::object_storage::ObjectStorageRead> {
+        let credentials = substitute_credentials();
+        let mut reads = Vec::new();
+        for record in &self.substitutes {
+            let port = self.port_of(&record.service);
+            for bucket in &record.buckets {
+                reads.push(match &port {
+                    Ok(port) => crate::object_storage::read(
+                        &record.service,
+                        bucket,
+                        *port,
+                        &credentials,
+                    ),
+                    Err(error) => crate::object_storage::ObjectStorageRead {
+                        service: record.service.clone(),
+                        bucket: bucket.clone(),
+                        performed: false,
+                        complete: false,
+                        objects: vec![],
+                        listed: 0,
+                        bucket_encryption: None,
+                        bucket_encryption_read: false,
+                        detail: format!("代用のコンテナのポートがなく、読めなかった: {error}"),
+                    },
+                });
+            }
+        }
+        reads
     }
 
     fn run(&mut self, service: &Service) -> io::Result<()> {
@@ -1208,7 +1339,15 @@ impl Session {
                 self.trial, volume.name, volume.path
             ));
         }
-        args.push(service.image.clone());
+        if let Some((program, rest)) = service.entrypoint.split_first() {
+            // `--entrypoint` はイメージ名の前に置く。残りの要素はイメージ名の後ろに置く。
+            args.push("--entrypoint".into());
+            args.push(program.clone());
+            args.push(service.image.clone());
+            args.extend(rest.iter().cloned());
+        } else {
+            args.push(service.image.clone());
+        }
         args.extend(service.command.iter().cloned());
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         // ファイルを置く場合は、作成・複写・起動の順に行う。起動の前に置かないと、対象が読めない。
@@ -2182,6 +2321,8 @@ impl Session {
             database_reads: vec![],
             database_reads_before: vec![],
             http_reads: vec![],
+            substitutes: self.substitutes.clone(),
+            object_storage: vec![],
             database_scan_before: None,
             database_scan: None,
             value_trace: None,
@@ -2952,10 +3093,12 @@ mod tests {
                 aliases: vec![],
                 engine: DatabaseEngine::default(),
                 command: vec![],
+                entrypoint: vec![],
                 ready: ReadyCheck::Tcp,
                 ready_timeout_ms: 5000,
             }],
             egress: Egress::default(),
+            substitutes: vec![],
             relay: None,
         };
         assert!(validate_spec(&spec).is_err());
@@ -3249,10 +3392,12 @@ mod tests {
             aliases: vec![],
             engine: DatabaseEngine::default(),
                 command: vec![],
+                entrypoint: vec![],
                 ready: ReadyCheck::Http { path: "/".into(), tls: false },
                 ready_timeout_ms: 5000,
             }],
             egress: Egress::default(),
+            substitutes: vec![],
             relay: None,
         };
         assert!(validate_spec(&spec).is_ok());

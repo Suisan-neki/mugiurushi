@@ -82,6 +82,7 @@ pub enum CheckMethod {
     DatabaseRelation,
     BrowserAttribute,
     BrowserHeader,
+    ObjectStorage,
 }
 impl CheckMethod {
     /// 誰の観測かを示す。対象の報告と基盤の読み出しを同じ扱いにしない。
@@ -103,6 +104,7 @@ impl CheckMethod {
             Self::DatabaseRows => "基盤が試験値に一致するDBの行を直接読み出した結果",
             Self::DatabaseRelation => "基盤が読み出したDBの行どうしの対応",
             Self::DatabaseQuery => "基盤がデータベースを直接読み出した結果",
+            Self::ObjectStorage => "基盤が代用のS3（moto）からオブジェクトを直接読み出した結果",
         }
     }
 }
@@ -405,6 +407,13 @@ pub fn validate(
             // DBの行の条件は、読み出した行が無い（0行）か、ある（1行以上）かも選べる。
             (CheckMethod::DatabaseRows, Expectation::Zero | Expectation::Nonzero)
                 if check.text.is_none() && check.relation.is_none() => {}
+            // 代用のS3の条件は、オブジェクトの有無（0件・1件以上）か、中身・暗号化の指定の照合を選べる。
+            (CheckMethod::ObjectStorage, Expectation::Zero | Expectation::Nonzero)
+                if check.text.is_none() && check.relation.is_none() => {}
+            (
+                CheckMethod::ObjectStorage,
+                Expectation::Equal | Expectation::NotEqual | Expectation::Contains | Expectation::NotContains,
+            ) if text_ok && check.relation.is_none() => {}
             (CheckMethod::ExitCode, _) => {
                 return Err(invalid(
                     "終了コードの条件は0か0以外を選び、文字列は指定しません",
@@ -443,6 +452,7 @@ pub fn validate(
                 | CheckMethod::BrowserHeader
                 | CheckMethod::DatabaseRows
                 | CheckMethod::DatabaseRelation
+                | CheckMethod::ObjectStorage
         ) && !has_containers
         {
             return Err(invalid(
@@ -833,6 +843,11 @@ pub fn evaluate(spec: &TrialSpec, test_value: &str, out: &Outputs) -> Vec<CheckR
                 },
                 CheckMethod::BrowserCanvas | CheckMethod::ServerHttp | CheckMethod::BrowserText | CheckMethod::BrowserResponse | CheckMethod::BrowserAttribute | CheckMethod::BrowserHeader | CheckMethod::DatabaseRows | CheckMethod::DatabaseRelation =>
                     crate::browser::evaluate(check, out.containers, &text),
+                CheckMethod::ObjectStorage => crate::object_storage::evaluate(
+                    check,
+                    out.containers.map(|c| c.object_storage.as_slice()),
+                    &text,
+                ),
                 CheckMethod::DatabaseQuery => {
                     match out.containers.and_then(|c| c.database_query.as_deref()) {
                         Some(query) => {
@@ -969,6 +984,23 @@ pub fn assess(
         .iter()
         .filter(|r| r.observed == Observed::NotObserved)
         .collect();
+    if let Some(containers) = &outcome.containers {
+        for record in &containers.substitutes {
+            for line in &record.unconfirmed {
+                if !result.unconfirmed.contains(line) {
+                    result.unconfirmed.push(line.clone());
+                }
+            }
+        }
+        let note = "分かるのは保存の要求で暗号化を指定したかまでで、保存データが実際に暗号化されているかは確かめていない".to_string();
+        if spec.checks.iter().any(|c| {
+            c.method == CheckMethod::ObjectStorage
+                && matches!(c.expect, Expectation::Equal | Expectation::NotEqual)
+        }) && !result.unconfirmed.contains(&note)
+        {
+            result.unconfirmed.push(note);
+        }
+    }
     for m in &missing {
         result.unconfirmed.push(format!("{}: {}", m.id, m.detail));
     }
@@ -1086,6 +1118,24 @@ pub fn describe(check: &TrialCheck, spec: &TrialSpec) -> String {
             format!(
                 "コンテナの標準出力・標準エラーのログに{text}{has}（コンテナ内のファイルのログは対象外）"
             )
+        }
+        CheckMethod::ObjectStorage => {
+            let bucket = check
+                .target
+                .as_deref()
+                .map(|b| format!("バケット {b} の"))
+                .unwrap_or_else(|| "すべてのバケットの".into());
+            match check.expect {
+                Expectation::Zero => format!("代用のS3の{bucket}オブジェクトが無い（0件）"),
+                Expectation::Nonzero => format!("代用のS3の{bucket}オブジェクトの件数が1件以上"),
+                Expectation::Equal => {
+                    format!("代用のS3の{bucket}保存の要求で指定された暗号化が{text}と等しい")
+                }
+                Expectation::NotEqual => {
+                    format!("代用のS3の{bucket}保存の要求で指定された暗号化が{text}と等しくない")
+                }
+                _ => format!("代用のS3の{bucket}オブジェクトの中身に{text}{has}"),
+            }
         }
         CheckMethod::DatabaseQuery => {
             format!("基盤がデータベースを直接読み出した結果に{text}{has}")

@@ -120,6 +120,15 @@ observer.emit('stored_matches_input', 'record-1', 'pass' if matches else 'fail',
 
 観測名・対象と業務条件の対応は人が設定する。対象コードの報告が条件の意味を十分に確かめるか、独立した状態やログと一致するか、別途確認する必要がある。医療機関の採用済み要件や独自性を、この実装だけから確定しない。
 
+## コンテナの項目と依存先の代用
+
+レシピの `containers` には、次の項目を足せる（詳しくは[S3の代用](s3-substitute.md)）。
+
+- `services[].entrypoint`：イメージの ENTRYPOINT を差し替える。最初の要素を `docker run --entrypoint` に渡し、残りをイメージ名の後ろ・`command` の前に置く。ENTRYPOINT が決まっていて `command` では別のプログラムにできないイメージ（moto など）で、同じイメージの別のプログラムを動かすために使う。16件以内、各1024バイト以内、NULと空の要素は不可。
+- `substitutes`：依存先の代用。例 `[{"kind":"s3","service":"s3","buckets":["uploads"]}]`。基盤が moto を試験用ネットワークの中で起動してバケットを作り、役割が app のコンテナへ接続先とダミーの資格情報を環境変数で渡す。コンテナの件数の上限（8件）は、代用のコンテナを足した後の数で数える。
+
+判定条件の種類 `object_storage` は、試行の操作の後に基盤が代用のバケットのオブジェクトの一覧と中身を直接読んだ結果で判定する。操作していない試行と、読み出しに失敗した場合は「オブジェクトが無い」とは扱わず、未観測にする。保存データが実際に暗号化されているか、IAMなどは確かめていない。
+
 ## 記録と制限
 
 試行には固定版の`source/`、新しい`work/`、`recipe.json`、`execution.json`、`observations.jsonl`、stdout/stderr、従来のmanifest・events・assessment・report・completeを残す。事例へは実行対象・観測・出力の先頭8KiBを複製する。実行対象のoriginは宣言された出所で、GitHubから取得したことや真正性を保証する署名ではない。
