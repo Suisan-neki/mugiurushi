@@ -626,25 +626,28 @@ fn box_reports_a_connection_failure_when_the_box_is_stopped() {
     let spec = docker_spec();
     let mut session = Session::start("box-stopped", &spec).unwrap();
     assert!(session.all_ready());
-    // 箱の本体（tap ではない）を止める。
-    let name = session
-        .snapshot()
-        .leftovers
-        .into_iter()
-        .filter_map(|l| l.strip_prefix("container:").map(str::to_owned))
-        .find(|l| l.ends_with("-lab-api"))
-        .or_else(|| {
-            // leftovers の形が違う場合は docker から探す。
-            let out = std::process::Command::new("docker")
-                .args(["ps", "-q", "--filter", "label=eel.role=box"])
-                .output()
-                .unwrap();
-            String::from_utf8_lossy(&out.stdout)
-                .split_whitespace()
-                .next()
-                .map(str::to_owned)
-        })
-        .expect("箱のコンテナが見つかる");
+    // 箱の本体（tap ではない）を、この試行の名前で絞って止める。ほかの試行の箱は止めない。
+    let listed = std::process::Command::new("docker")
+        .args([
+            "ps",
+            "--filter",
+            "label=eel.role=box",
+            "--format",
+            "{{.Names}}",
+        ])
+        .output()
+        .unwrap();
+    let names: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter(|n| n.contains("box-stopped") && !n.ends_with("-tap"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        names.len(),
+        1,
+        "この試行の箱のコンテナが1つ見つかる: {names:?}"
+    );
+    let name = names[0].clone();
     let stopped = std::process::Command::new("docker")
         .args(["stop", "-t", "2", &name])
         .status()
@@ -655,11 +658,29 @@ fn box_reports_a_connection_failure_when_the_box_is_stopped() {
         "/relay",
         "synthetic-order-3",
     );
-    assert_eq!(status_of(&response), Some("502"), "{response}");
+    // 接続の失敗（502）か接続後の切断かは固定しない。2xx でなければよい。
+    assert!(
+        !status_of(&response).is_some_and(|s| s.starts_with('2')),
+        "{response}"
+    );
     let records = session.read_boxes();
     let record = &records[0];
     assert_eq!(record.delivery, Delivery::ConnectionFailed, "{record:?}");
     assert!(record.failed_connections >= 1, "{record:?}");
     assert!(record.log_read, "{record:?}");
     assert_eq!(session.cleanup().unwrap(), Vec::<String>::new());
+}
+
+#[test]
+fn a_box_read_without_operating_does_not_pass_not_contains() {
+    // 操作していない試行で読んだ、準備できた箱の記録。受け取らなかったことは送らなかったことを示さない。
+    let mut record = box_record("unknown", vec![], 0, 0, true);
+    record["detail"] =
+        "試験の操作を行っていないので、受け取らなかったことは送らなかったことを示さない".into();
+    let unoperated = phase(vec![record]);
+    let not_contains = trial_spec(vec![check_json("not_contains", Some("x"), None)]);
+    assert_eq!(
+        observed(&not_contains, Some(&unoperated)),
+        Observed::NotObserved
+    );
 }

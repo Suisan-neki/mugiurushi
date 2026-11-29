@@ -1785,6 +1785,16 @@ impl Session {
     }
 
     pub fn read_boxes(&self) -> Vec<crate::boxes::BoxRecord> {
+        self.read_boxes_for(true)
+    }
+
+    /// `operated` が偽（試験の操作を行っていない）のときは、受け取らなかったことが送らなかったことを
+    /// 示さないので、要求がなければ delivery を Unknown にする。
+    ///
+    /// 読む時点で、箱の前の中継と箱の本体が動いているかを確かめる。中継が止まっていれば接続の記録は
+    /// 信頼できないので、要求がなければ Unknown にする。箱の本体が止まっていて要求がなければ、
+    /// 中継が接続の失敗を記録していれば ConnectionFailed、なければ Unknown にする（NoConnection にしない）。
+    pub fn read_boxes_for(&self, operated: bool) -> Vec<crate::boxes::BoxRecord> {
         if self.boxes.is_empty() {
             return vec![];
         }
@@ -1818,14 +1828,40 @@ impl Session {
                     .sum();
                 // 中継の記録を読めなければ、接続がなかったとは言えない。
                 let tap_unread = b.tap.is_none() || unavailable.iter().any(|n| n == &b.spec.name);
-                let delivery = crate::boxes::delivery(
+                let mut delivery = crate::boxes::delivery(
                     ready,
                     log_read && !(tap_unread && log.requests.is_empty()),
                     log.requests.len(),
                     connections,
                     failed,
                 );
+                let mut extra = String::new();
+                if log.requests.is_empty() && b.ready {
+                    let tap_running = b
+                        .tap
+                        .as_deref()
+                        .is_some_and(|t| inspect_running(t).unwrap_or(false));
+                    let box_running = inspect_running(&b.container).unwrap_or(false);
+                    if !tap_running {
+                        delivery = crate::boxes::Delivery::Unknown;
+                        extra = "。箱の前の中継が止まっていたので、接続の記録は信頼できない".into();
+                    } else if !box_running {
+                        delivery = if failed > 0 {
+                            crate::boxes::Delivery::ConnectionFailed
+                        } else {
+                            crate::boxes::Delivery::Unknown
+                        };
+                        extra = "。箱の本体が止まっていた".into();
+                    }
+                }
+                if !operated && log.requests.is_empty() {
+                    delivery = crate::boxes::Delivery::Unknown;
+                    extra.push_str(
+                        "。試験の操作を行っていないので、受け取らなかったことは送らなかったことを示さない",
+                    );
+                }
                 let mut detail = crate::boxes::record_detail(delivery, &log.requests, complete);
+                detail.push_str(&extra);
                 if !b.ready {
                     detail.push_str(&format!("。{}", b.detail));
                 }
