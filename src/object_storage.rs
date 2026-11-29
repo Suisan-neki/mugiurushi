@@ -44,6 +44,12 @@ pub struct ObjectStorageRead {
     pub performed: bool,
     pub complete: bool,
     pub objects: Vec<StoredObject>,
+    /// 一覧で見つけたキーの数。上限で読むのを止めた分も含む（一覧を読めた範囲）。
+    pub listed: usize,
+    /// バケットの既定の暗号化（`GET /<bucket>?encryption` のSSEAlgorithm）。無いか、読めていないときはNone。
+    pub bucket_encryption: Option<String>,
+    /// バケットの既定の暗号化を読めたか（無いことを確かめたときも true）。
+    pub bucket_encryption_read: bool,
     pub detail: String,
 }
 
@@ -149,7 +155,38 @@ fn sign_with(
     )
 }
 
-/// Authorizationヘッダーの値を返す。`path` は送るとおりにエンコード済みのパス。
+/// パスをSigV4の規則（非予約文字・`/`・既存の`%XX`以外は大文字の%XX）にそろえる。
+/// エンコード済みのパスは変わらない。
+pub fn normalize_path(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            out.push('%');
+            out.push((bytes[i + 1] as char).to_ascii_uppercase());
+            out.push((bytes[i + 2] as char).to_ascii_uppercase());
+            i += 3;
+        } else {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
+                out.push(b as char);
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Authorizationヘッダーの値を返す。`path` は送るとおりにURIエンコード済みのパスを渡す。
+/// 非予約文字・`/`・`%XX` 以外の文字が入っていたら、同じ規則でエンコードしてから署名する
+/// （送るパスも `normalize_path` を通すこと。`read` はそうしている）。
 pub fn sign(
     method: &str,
     host: &str,
@@ -167,7 +204,7 @@ pub fn sign(
             ("x-amz-date", amz_date),
         ],
         method,
-        path,
+        &normalize_path(path),
         query,
         amz_date,
         payload_sha256,
@@ -241,6 +278,8 @@ fn request(
     let host = format!("127.0.0.1:{port}");
     let amz_date = now_amz_date();
     let payload = crate::environment::sha256(b"");
+    let path = normalize_path(path);
+    let path = path.as_str();
     let auth = sign(method, &host, path, query, &amz_date, &payload, credentials);
     let q = canonical_query(query);
     let url = if q.is_empty() {
@@ -375,14 +414,44 @@ pub fn parse_list(xml: &str) -> Result<ListPage, String> {
     if !xml.contains("<ListBucketResult") {
         return Err("ListBucketResultではない応答".into());
     }
-    let truncated = element("IsTruncated")
-        .first()
-        .is_some_and(|v| v.trim() == "true");
+    if !xml.trim_end().ends_with("</ListBucketResult>") {
+        return Err("ListBucketResultが閉じていない応答".into());
+    }
+    let truncated = match element("IsTruncated").first().map(|v| v.trim()) {
+        Some("true") => true,
+        Some("false") => false,
+        Some(other) => return Err(format!("IsTruncatedの値が不正: {other}")),
+        None => return Err("IsTruncatedが無い応答".into()),
+    };
+    let next_token = element("NextContinuationToken").into_iter().next();
+    if truncated && next_token.is_none() {
+        return Err("IsTruncatedがtrueなのにNextContinuationTokenが無い応答".into());
+    }
     Ok(ListPage {
         keys: element("Key"),
         truncated,
-        next_token: element("NextContinuationToken").into_iter().next(),
+        next_token,
     })
+}
+
+/// `GET /<bucket>?encryption` の応答から（SSEAlgorithm, 読めたか）を返す。
+pub fn parse_bucket_encryption(status: u16, body: &str) -> (Option<String>, bool) {
+    match status {
+        200 => {
+            let value = Regex::new(r"(?s)<SSEAlgorithm>(.*?)</SSEAlgorithm>")
+                .expect("固定の正規表現")
+                .captures(body)
+                .map(|c| unescape_xml(c[1].trim()));
+            match value {
+                Some(v) => (Some(v), true),
+                None => (None, false),
+            }
+        }
+        404 if body.contains("<Code>ServerSideEncryptionConfigurationNotFoundError</Code>") => {
+            (None, true)
+        }
+        _ => (None, false),
+    }
 }
 
 pub fn read(
@@ -397,6 +466,9 @@ pub fn read(
         performed: false,
         complete: false,
         objects: Vec::new(),
+        listed: 0,
+        bucket_encryption: None,
+        bucket_encryption_read: false,
         detail: String::new(),
     };
     if !valid_bucket(bucket) {
@@ -459,6 +531,27 @@ pub fn read(
             notes.join("; ")
         );
         return out;
+    }
+    out.listed = keys.len();
+    match request(
+        &agent,
+        "GET",
+        port,
+        &format!("/{bucket}"),
+        &[("encryption".to_owned(), String::new())],
+        credentials,
+        64 * 1024,
+    ) {
+        Ok(r) => {
+            let (value, read) =
+                parse_bucket_encryption(r.status, &String::from_utf8_lossy(&r.body));
+            out.bucket_encryption = value;
+            out.bucket_encryption_read = read;
+        }
+        Err(e) => notes.push(format!("バケットの既定の暗号化を読めなかった: {e}")),
+    }
+    if !out.bucket_encryption_read {
+        notes.push("バケットの既定の暗号化を確かめられなかった".into());
     }
     let mut complete = listed_all;
     if !listed_all && notes.is_empty() {
@@ -534,6 +627,7 @@ pub fn evaluate(
     let full = selected.iter().all(|r| r.performed && r.complete);
     let objects: Vec<&StoredObject> = selected.iter().flat_map(|r| r.objects.iter()).collect();
     let count = objects.len();
+    let listed: usize = selected.iter().map(|r| r.listed).sum();
     let buckets = selected
         .iter()
         .map(|r| r.bucket.as_str())
@@ -542,6 +636,18 @@ pub fn evaluate(
     let incomplete = format!(
         "バケット（{buckets}）を完全には読めていないため、読めた{count}件の範囲しか分からない"
     );
+    if matches!(check.expect, Expectation::Equal | Expectation::NotEqual)
+        && selected
+            .iter()
+            .any(|r| r.bucket_encryption.is_some() || !r.bucket_encryption_read)
+    {
+        return (
+            Observed::NotObserved,
+            format!(
+                "バケットの既定の暗号化があるか、読めていないので、保存の要求で指定したかを区別できない。{SSE_NOTE}"
+            ),
+        );
+    }
     let contains = objects.iter().any(|o| find(&o.content, text.as_bytes()));
     fn sse_of(o: &StoredObject) -> Option<&str> {
         o.server_side_encryption.as_deref()
@@ -593,10 +699,10 @@ pub fn evaluate(
             }
         }
         Expectation::Zero => {
-            if count > 0 {
+            if listed > 0 {
                 (
                     Observed::Fail,
-                    format!("バケット（{buckets}）にオブジェクトが{count}件ある"),
+                    format!("バケット（{buckets}）にオブジェクトが{listed}件ある"),
                 )
             } else if full {
                 (
@@ -611,10 +717,10 @@ pub fn evaluate(
             }
         }
         Expectation::Nonzero => {
-            if count > 0 {
+            if listed > 0 {
                 (
                     Observed::Pass,
-                    format!("バケット（{buckets}）にオブジェクトが{count}件ある"),
+                    format!("バケット（{buckets}）にオブジェクトが{listed}件ある"),
                 )
             } else if full {
                 (
@@ -832,7 +938,10 @@ mod tests {
             bucket: bucket.into(),
             performed,
             complete,
+            listed: objects.len(),
             objects,
+            bucket_encryption: None,
+            bucket_encryption_read: true,
             detail: String::new(),
         }
     }
@@ -971,6 +1080,82 @@ mod tests {
             "AES256",
         );
         assert!(detail.contains("保存データが実際に暗号化されているかは確かめていない"));
+    }
+
+    #[test]
+    fn list_requires_valid_termination() {
+        assert!(parse_list("<ListBucketResult></ListBucketResult>").is_err());
+        assert!(
+            parse_list("<ListBucketResult><IsTruncated>maybe</IsTruncated></ListBucketResult>")
+                .is_err()
+        );
+        assert!(parse_list("<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a</Key></Contents>").is_err());
+        assert!(
+            parse_list("<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn path_is_normalized_before_signing() {
+        assert_eq!(normalize_path("/b/a b/%c3%BC/x~"), "/b/a%20b/%C3%BC/x~");
+        assert_eq!(normalize_path("/b/%zz/ü"), "/b/%25zz/%C3%BC");
+        let d = "20150830T123600Z";
+        let h = crate::environment::sha256(b"");
+        let a = sign("GET", "h", "/b/a b", &[], d, &h, &creds());
+        let b = sign("GET", "h", "/b/a%20b", &[], d, &h, &creds());
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn bucket_encryption_parsing() {
+        let ok = "<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>";
+        assert_eq!(
+            parse_bucket_encryption(200, ok),
+            (Some("AES256".into()), true)
+        );
+        let none = "<Error><Code>ServerSideEncryptionConfigurationNotFoundError</Code></Error>";
+        assert_eq!(parse_bucket_encryption(404, none), (None, true));
+        assert_eq!(
+            parse_bucket_encryption(404, "<Error><Code>NoSuchBucket</Code></Error>"),
+            (None, false)
+        );
+        assert_eq!(parse_bucket_encryption(500, ""), (None, false));
+        assert_eq!(parse_bucket_encryption(200, "<x/>"), (None, false));
+    }
+
+    #[test]
+    fn default_encryption_blocks_equality_checks() {
+        let mut r = rd("images", true, true, vec![object("a", Some("AES256"))]);
+        r.bucket_encryption = Some("AES256".into());
+        let reads = [r];
+        assert_eq!(
+            ev(Expectation::Equal, &reads, "AES256"),
+            Observed::NotObserved
+        );
+        assert_eq!(
+            ev(Expectation::NotEqual, &reads, "AES256"),
+            Observed::NotObserved
+        );
+        let mut r = rd("images", true, true, vec![object("a", Some("AES256"))]);
+        r.bucket_encryption_read = false;
+        let reads = [r];
+        assert_eq!(
+            ev(Expectation::Equal, &reads, "AES256"),
+            Observed::NotObserved
+        );
+    }
+
+    #[test]
+    fn zero_nonzero_use_listed() {
+        let mut r = rd("images", true, false, vec![]);
+        r.listed = 3;
+        let reads = [r];
+        assert_eq!(ev(Expectation::Nonzero, &reads, ""), Observed::Pass);
+        assert_eq!(ev(Expectation::Zero, &reads, ""), Observed::Fail);
+        let reads = [rd("images", true, false, vec![])];
+        assert_eq!(ev(Expectation::Zero, &reads, ""), Observed::NotObserved);
+        assert_eq!(ev(Expectation::Nonzero, &reads, ""), Observed::NotObserved);
     }
 
     #[test]
