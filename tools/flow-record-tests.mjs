@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import {
   applyScan, applyPlan, setAnswer, answerTo, answersOf, scanGeneration, planGeneration, StaleResponse,
   approve, approvedCheck, approvedTests, planForCheck, checkIdOf, startStep, migrate, fingerprint, untestedFindings,
-  applyInvestigation, runConcerns, planIsCurrent, planEvidence, carryableConcerns, carriedInvestigation, carryablePlan, carriedPlan, byLatestSave, concernSource,
+  applyInvestigation, runConcerns, planIsCurrent, planEvidence, carryableConcerns, carriedInvestigation, carryablePlan, carriedPlan, byLatestSave, concernSource, browserConditionText,
 } from '../ui/flow-record.js';
 
 const scan = (reqs, questions = []) => ({ findings: reqs.map(requirement => ({ requirement, verification: { executable_check: true } })), questions });
@@ -276,4 +276,13 @@ test('懸念から作った案は、試験の案の引き継ぎの対象にし�
   applyPlan(prev, concernPlan(), planGeneration(prev), runConcerns(prev));
   approve(prev, prev.plan.tests[0], 'flow-a-tc'); prev.results = { 'c-1': { requirement: 'x', state: 'ng', kind: 'concern' } };
   assert.equal(carryablePlan({ a: { repository: 'x/y', commit: 'a'.repeat(40), record: prev } }, 'x/y', 'b'.repeat(40)), null);
+});
+
+test('ブラウザ試験の判定条件の文：DBの行の有無は「含む」の文にしない', () => {
+  const database = [{ id: 'patient', columns: ['id', 'national_id'] }, { id: 'contact', columns: ['person_id'] }];
+  assert.equal(browserConditionText({ scope: '連絡先', method: 'database_rows', target: 'contact', expect: 'zero' }, database), '連絡先：DBから読み取ったcontactの行が無い（0行）');
+  assert.equal(browserConditionText({ scope: '患者', method: 'database_rows', target: 'patient', expect: 'nonzero' }, database), '患者：DBから読み取ったpatientの行がある（1行以上）');
+  assert.equal(browserConditionText({ scope: '保存', method: 'database_rows', target: 'patient', expect: 'contains', text: 'x' }, database, () => 'データベースの行'), '保存：データベースの行（patient）に「x」を含む');
+  assert.equal(browserConditionText({ scope: '対応', method: 'database_relation', expect: 'equal', relation: { left: 'patient', left_column: 0, right: 'contact', right_column: 0 } }, database), '対応：DBから読み取ったpatientのidと、操作後のcontactのperson_idが一致する');
+  for (const c of [{ method: 'database_rows', expect: 'zero' }, { method: 'database_rows', expect: 'nonzero' }]) assert.doesNotMatch(browserConditionText({ scope: 's', target: 't', ...c }, database), /undefined/);
 });

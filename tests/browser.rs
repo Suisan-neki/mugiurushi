@@ -1013,7 +1013,8 @@ fn a_chained_read_uses_the_single_row_it_refers_to_and_otherwise_does_not_read()
     );
     assert!(reads[1].performed);
     // 参照先が0行・2行以上・空の値なら、読まずに理由を残す。行が無いこととは扱わない。
-    for rows in ["", "12\n13\n", "\tx\n", "NULL\n"] {
+    // 値が空文字列の1列だけの行（"\n"）も1行と数え、列が空なので読まない。
+    for rows in ["", "12\n13\n", "\tx\n", "NULL\n", "\n"] {
         let (asked, reads) = read(rows);
         assert_eq!(asked.len(), 1, "{rows:?}");
         assert!(!reads[1].performed, "{rows:?}");
@@ -1050,5 +1051,9 @@ fn row_count_checks_need_a_successful_read() {
     let (observed, detail) = evaluate(&zero, Some(&p), "");
     assert_eq!(observed, Observed::Fail);
     assert!(detail.contains("1行"), "{detail}");
+    assert_eq!(evaluate(&nonzero, Some(&p), "").0, Observed::Pass);
+    // 読み出す列が1列で値が空文字列の行は、空の行として返る。行が無いことと区別する。
+    p.database_reads[0].text = "\n".into();
+    assert_eq!(evaluate(&zero, Some(&p), "").0, Observed::Fail);
     assert_eq!(evaluate(&nonzero, Some(&p), "").0, Observed::Pass);
 }

@@ -38,6 +38,9 @@ function references(recipe) {
   const ids = recipe.trial.checks.map(c => c.id);
   assert.equal(new Set(ids).size, ids.length, '判定条件のIDが重複している');
   for (const id of Object.keys(recipe.browser.provenance.database || {})) assert.ok(probes.has(id), `出所の記録が、ない読み出し先 ${id} を指す`);
+  // 前の読み出しの値で絞る読み出し先（match_from）は、参照先が一覧で前にある。
+  const order = recipe.browser.database.map(p => p.id);
+  for (const p of recipe.browser.database) if (p.match_from) assert.ok(order.indexOf(p.match_from.read) >= 0 && order.indexOf(p.match_from.read) < order.indexOf(p.id), `${p.id}: 参照先 ${p.match_from.read} が前にない`);
   for (const id of Object.keys(recipe.browser.provenance.responses || {})) assert.ok(watches.has(id), `出所の記録が、ない観測先 ${id} を指す`);
 }
 
@@ -95,4 +98,14 @@ test('値の割り当ての指定は、候補のもとになった試行のま�
   // 指定のないレシピに、指定を足さない。
   const plain = adopt(read('openelis-browser/recorded-recipe.json'), draftFor(recipe));
   assert.ok(!('value_per_step' in plain.browser) && !('track_values' in plain.browser));
+});
+
+test('残す読み出し先が前の読み出しの値で絞るとき、参照先をたどって元の順で残す', () => {
+  const recipe = read('openelis-browser/empty-emergency-contact-recipe.json');
+  // 連絡先と person の行どうしを比べる条件（候補に置き換えない種類）を足す。この2つは、患者の行の値で絞って読む。
+  recipe.trial.checks.push({id: 'contact-person', scope: '架空の対応', method: 'database_relation', expect: 'equal', relation: {left: 'contact', left_column: 0, right: 'contact-person', right_column: 0}});
+  const adopted = adopt(recipe, draftFor(recipe));
+  const ids = adopted.browser.database.map(p => p.id);
+  assert.deepEqual(ids.slice(0, 3), ['patient', 'contact', 'contact-person']);
+  references(adopted);
 });

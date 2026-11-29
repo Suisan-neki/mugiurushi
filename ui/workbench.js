@@ -1,6 +1,6 @@
 import { apiRequest } from "./api.js";
 import { h, button, field, input, textarea, select, fill, disclosure } from "./workbench-dom.js";
-import { planForCheck } from "./flow-record.js";
+import { planForCheck, browserConditionText } from "./flow-record.js";
 // 理解と試験の画面。解析・照合・判定はサーバーのAPIが行い、この画面は結果を表示して操作を送る。
 // 画面の文字はtextContentで入れ、取得したコードや記録をHTMLとして解釈しない。
 const $ = id => document.getElementById(id);
@@ -1103,9 +1103,7 @@ function previewBox(check, f, exec) {
       disclosure('試験中の操作', browserSteps(recipe.browser.actions)),
       databaseTargets(recipe.browser.database),
       h('h4', {}, '判定の条件'), h('ul', { class: 'items' }, recipe.trial.checks.map(c => h('li', {},
-        c.method === 'database_relation' && c.relation
-          ? `${c.scope}：DBから読み取った${c.relation.left_before ? '操作前の' : ''}${c.relation.left}の${recipe.browser.database.find(q => q.id === c.relation.left)?.columns[c.relation.left_column] || '指定列'}と、操作後の${c.relation.right}の${recipe.browser.database.find(q => q.id === c.relation.right)?.columns[c.relation.right_column] || '指定列'}が${c.expect === 'not_equal' ? '一致しない' : '一致する'}`
-          : `${c.scope}：${METHODS.find(m => m[0] === c.method)?.[1] || c.method}（${c.target}）に「${c.text}」を${c.expect === 'not_contains' ? '含まない' : '含む'}`))),
+        browserConditionText(c, recipe.browser.database, m => METHODS.find(x => x[0] === m)?.[1] || m)))),
       h('p', {}, '表示・HTTP応答・DBの直接読取を別々に記録します。試行ごとに新しい架空の値を使い、待ち受けは127.0.0.1に限定します。終了後にコンテナと試験データを削除します。'));
   }
   const commit = check.source?.commit;

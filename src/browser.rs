@@ -535,7 +535,8 @@ fn single_value(read: &DatabaseRead, column: usize) -> Result<String, String> {
     if !read.performed || read.exit_code != Some(0) {
         return Err(format!("参照先の読み出し {} が失敗した", read.id));
     }
-    let rows: Vec<_> = read.text.lines().filter(|l| !l.is_empty()).collect();
+    // 値が空文字列の1列だけの行は空の行になるので、空の行も1行と数える。
+    let rows: Vec<_> = read.text.lines().collect();
     if rows.len() != 1 {
         return Err(format!(
             "参照先の読み出し {} の行が1行ではない（{}行）",
@@ -1092,7 +1093,8 @@ pub fn evaluate(
             .find(|q| q.id == target && q.performed && q.exit_code == Some(0))
             .map(|q| {
                 if matches!(check.expect, Expectation::Zero | Expectation::Nonzero) {
-                    let rows = q.text.lines().filter(|l| !l.is_empty()).count();
+                    // 読み出した行は1行ずつ改行で終わる。値が空文字列の1列だけの行も1行と数える。
+                    let rows = q.text.lines().count();
                     let pass = (rows == 0) == (check.expect == Expectation::Zero);
                     (
                         if pass { Observed::Pass } else { Observed::Fail },
