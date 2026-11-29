@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "fullName": "example/http-app",
+  "reference": "main",
+  "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "inventory": [
+    {
+      "path": "lab/client.py",
+      "mode": "100644"
+    },
+    {
+      "path": "lab/secure.py",
+      "mode": "100644"
+    },
+    {
+      "path": "lab/plain.py",
+      "mode": "100644"
+    },
+    {
+      "path": "lab/unknown.py",
+      "mode": "100644"
+    },
+    {
+      "path": "web/api.ts",
+      "mode": "100644"
+    }
+  ],
+  "files": {
+    "lab/client.py": "import os\nimport requests\n\nLAB_API_URL = os.environ[\"LAB_API_URL\"]\n\n\ndef send(order):\n    return requests.post(LAB_API_URL + \"/api/orders\", json=order)\n\n\ndef again(order):\n    return requests.post(LAB_API_URL + \"/api/orders/retry\", json=order)\n",
+    "lab/secure.py": "import requests\nrequests.get(\"https://api.example.invalid/v1/items\")\n",
+    "lab/plain.py": "import requests\nrequests.get(\"http://legacy.example.invalid/items\")\n",
+    "lab/unknown.py": "import requests\n\n\ndef fetch_it(url):\n    return requests.get(url)\n",
+    "web/api.ts": "export const load = () => fetch(\"/api/items\");\nexport const ext = () => fetch(process.env.PARTNER_URL + \"/x\");\n"
+  },
+  "omitted": []
+}
