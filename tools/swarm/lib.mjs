@@ -10,6 +10,8 @@ export const ID = /^(?=.{1,48}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** 作業ツリーのディレクトリ名は `<run>--<task>`。 */
 export const worktreeName = (run, task) => `${run}--${task}`;
 export const branchName = (run, task) => `swarm/${run}/${task}`;
+/** 統合のブランチ。タスクの ID は `_` を含まないので、どのタスクのブランチとも重ならない。 */
+export const integrationBranch = run => `swarm/${run}/_integration`;
 
 /** どのタスクにも持たせないパス。swarm の記録、Claude Code の設定、CIの設定は、まとめ役だけが変える。 */
 export const RESERVED = ['.swarm/', '.claude/', '.github/'];
@@ -113,12 +115,16 @@ export function transitiveDeps(plan, id) {
 
 /**
  * 変更されたファイルを、タスク自身の変更と、依存先から取り込んだ変更に分ける。
- * 依存先から取り込んだ変更とは、検証済みの依存先の担当の中にあり、内容が依存先の検証した版と同じファイルである。
- * blob(rev, file) はその版のファイルの内容の識別子（なければ null）を返す関数。
+ * 依存先から取り込んだ変更とは、検証済みの依存先の担当の中にあり、ファイルの種類・実行権限・内容が、依存先の検証した版と同じファイルである。
+ * 依存先の検証した版を取り込んだ（merged）のに、依存先が変えたファイル（changes）を基準の版へ戻していれば、その取り消しもタスク自身の変更に数える。
+ * entry(rev, file) はその版のファイルのツリーの項目（モードと内容の識別子。なければ null）を返す関数。
  */
-export function splitInherited(changed, head, deps, blob) {
-  const inherited = changed.filter(f => deps.some(d => inScope(f, d.owns) && blob(head, f) === blob(d.head, f)));
-  return { own: changed.filter(f => !inherited.includes(f)), inherited };
+export function splitInherited(changed, head, deps, entry) {
+  const inherited = changed.filter(f => deps.some(d => inScope(f, d.owns) && entry(head, f) === entry(d.head, f)));
+  const reverted = deps
+    .filter(d => d.merged)
+    .flatMap(d => d.changes.filter(f => inScope(f, d.owns) && !changed.includes(f) && entry(head, f) !== entry(d.head, f)));
+  return { own: [...new Set([...changed.filter(f => !inherited.includes(f)), ...reverted])], inherited };
 }
 
 /** 変更されたファイルのうち、担当の外のもの。 */

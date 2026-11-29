@@ -52,7 +52,7 @@ description: 1つの開発の依頼を、担当のパスが重ならないタス
 ## 3. 実装役を動かす
 
 - 依存のないタスクから、`swarm-implementer` のサブエージェントを**並列に**起動する（Agent ツール、`subagent_type: "swarm-implementer"`）。`isolation` は指定しない（作業ツリーは prepare が作ったものを使う）。
-- 依存のあるタスクは、依存先のタスクが verify を通ってから起動する。依存先の変更を取り込む必要があるときは、実装役に `git -C <作業ツリー> merge swarm/<run>/<依存先>` を指示する。verify は、依存先が検証した版と同じ内容のファイルを「依存先から取り込んだ変更」として分ける。取り込んだ依存先のファイルを書き換えると、担当の外の変更になる。
+- 依存のあるタスクは、依存先のタスクが verify を通ってから起動する。依存先の変更を取り込む必要があるときは、実装役に `git -C <作業ツリー> merge swarm/<run>/<依存先>` を指示する。verify は、依存先が検証した版とモードも内容も同じファイルを「依存先から取り込んだ変更」として分ける。取り込んだ依存先のファイルを書き換えたり、実行権限を変えたり、基準の版へ戻したりすると、担当の外の変更になる。
 - 起動するときに渡すもの：
   - run と task の ID
   - 作業ツリーの絶対パス
@@ -74,7 +74,7 @@ description: 1つの開発の依頼を、担当のパスが重ならないタス
 ## 5. 統合する
 
 - 全タスクが verify を通ったら、`node tools/swarm/swarm.mjs integrate <run>` を実行する。
-  - 基準の版から `swarm/<run>/integration` を作り、依存の順にマージする。
+  - 基準の版から `swarm/<run>/_integration` を作り、依存の順にマージする。
   - `.claude/swarm/config.json` の `integrate_checks`（cargo fmt・check・clippy・test、npm の typecheck・lint など）を2回実行する。
 - 衝突したり、試験が通らなかったりしたら、原因のタスクを直し、verify を通してから、同じ run で integrate をやり直す（統合のブランチは毎回作り直す）。
 - 統合できたら、integration のブランチから、いつもの手順（作業用ブランチへのプッシュ、下書きのPR）で出す。main へ直接マージしない。

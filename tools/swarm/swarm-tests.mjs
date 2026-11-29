@@ -282,3 +282,96 @@ test('CLI：統合の試験が通らなかった後に、同じ run で統合を
     assert.equal(r.status, 0, r.stdout + r.stderr);
   } finally { cleanup(dir); }
 });
+
+test('CLI：取り込んだ依存先のファイルの実行権限だけを変えても、担当の外の変更として止める', () => {
+  const { dir, cli, commitIn } = fixtureRepo();
+  try {
+    assert.equal(cli('prepare', writePlan(dir, { run: 'mode', goal: '架空', tasks: [
+      task('a', ['src/a.txt'], { checks: ['test -f src/a.txt'] }),
+      task('b', ['src/b.txt'], { depends_on: ['a'], checks: ['test -f src/b.txt'] }),
+    ] })).status, 0);
+    const wt = id => path.join(dir, '.swarm/worktrees', `mode--${id}`);
+    commitIn(wt('a'), 'src/a.txt', 'a\n');
+    assert.equal(cli('verify', 'mode', 'a').status, 0);
+    gitIn(wt('b'), 'merge', '-q', '--no-edit', 'swarm/mode/a');
+    commitIn(wt('b'), 'src/b.txt', 'b\n');
+    gitIn(wt('b'), 'update-index', '--chmod=+x', 'src/a.txt');
+    gitIn(wt('b'), 'commit', '-q', '-m', 'chmod');
+    gitIn(wt('b'), 'checkout', '-q', '--', '.');
+    const r = cli('verify', 'mode', 'b');
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stdout, /担当の外の変更: src\/a\.txt/);
+  } finally { cleanup(dir); }
+});
+
+test('CLI：取り込んだ依存先の変更を基準の版へ戻すと、担当の外の変更として止める。取り込んでいなければ止めない', () => {
+  const { dir, cli, commitIn } = fixtureRepo();
+  try {
+    assert.equal(cli('prepare', writePlan(dir, { run: 'back', goal: '架空', tasks: [
+      task('a', ['src/a.txt', 'src/base.txt'], { checks: ['test -f src/a.txt'] }),
+      task('b', ['src/b.txt'], { depends_on: ['a'], checks: ['test -f src/b.txt'] }),
+    ] })).status, 0);
+    const wt = id => path.join(dir, '.swarm/worktrees', `back--${id}`);
+    commitIn(wt('a'), 'src/a.txt', 'a\n');
+    commitIn(wt('a'), 'src/base.txt', 'a が変えた\n');
+    assert.equal(cli('verify', 'back', 'a').status, 0);
+    // 依存先を取り込まずに自分の担当だけを変えるのは、止めない。
+    commitIn(wt('b'), 'src/b.txt', 'b\n');
+    let r = cli('verify', 'back', 'b');
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    // 取り込んだ後に、依存先が足したファイルを消し、変えたファイルを基準の版へ戻すと止める。
+    gitIn(wt('b'), 'merge', '-q', '--no-edit', 'swarm/back/a');
+    gitIn(wt('b'), 'rm', '-q', 'src/a.txt');
+    gitIn(wt('b'), 'checkout', '-q', 'main', '--', 'src/base.txt');
+    gitIn(wt('b'), 'commit', '-q', '-m', '依存先の変更を戻す');
+    r = cli('verify', 'back', 'b');
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stdout, /担当の外の変更: .*src\/a\.txt/);
+    assert.match(r.stdout, /担当の外の変更: .*src\/base\.txt/);
+  } finally { cleanup(dir); }
+});
+
+test('CLI：タスクの ID が integration でも、統合のブランチと衝突しない', () => {
+  const { dir, cli, commitIn } = fixtureRepo();
+  try {
+    const configFile = path.join(dir, '.claude/swarm/config.json');
+    const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    fs.writeFileSync(configFile, JSON.stringify({ ...config, integrate_checks: ['test -f src/a.txt'] }));
+    gitIn(dir, 'commit', '-q', '-am', '統合の試験を変える');
+    assert.equal(cli('prepare', writePlan(dir, { run: 'name', goal: '架空', tasks: [task('integration', ['src/a.txt'], { checks: ['test -f src/a.txt'] })] })).status, 0);
+    commitIn(path.join(dir, '.swarm/worktrees/name--integration'), 'src/a.txt', 'a\n');
+    assert.equal(cli('verify', 'name', 'integration').status, 0);
+    const r = cli('integrate', 'name');
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(cli('clean', 'name').status, 0);
+    assert.equal(gitIn(dir, 'branch', '--list', 'swarm/*').trim(), '');
+  } finally { cleanup(dir); }
+});
+
+test('CLI：日本語のファイル名を、引用されない実際の名前で担当の範囲と照らす', () => {
+  const { dir, cli, commitIn } = fixtureRepo();
+  try {
+    assert.equal(cli('prepare', writePlan(dir, { run: 'jp', goal: '架空', tasks: [task('a', ['docs/'], { checks: ['test -f docs/仕様.md'] })] })).status, 0);
+    commitIn(path.join(dir, '.swarm/worktrees/jp--a'), 'docs/仕様.md', '架空の仕様\n');
+    const r = cli('verify', 'jp', 'a');
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const result = JSON.parse(fs.readFileSync(path.join(dir, '.swarm/runs/jp/results/a.verify.json'), 'utf8'));
+    assert.deepEqual(result.changed, ['docs/仕様.md']);
+  } finally { cleanup(dir); }
+});
+
+test('CLI：Rust のファイルで宣言のないモジュール間の依存を足すと、verify で止まる', () => {
+  const { dir, cli, commitIn } = fixtureRepo();
+  try {
+    fs.mkdirSync(path.join(dir, 'src/reader'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src/reader/mod.rs'), 'pub fn read() {}\n');
+    fs.writeFileSync(path.join(dir, 'src/trial.rs'), 'pub fn judge() {}\n');
+    gitIn(dir, 'add', '-A');
+    gitIn(dir, 'commit', '-q', '-m', 'Rust のモジュール');
+    assert.equal(cli('prepare', writePlan(dir, { run: 'rs', goal: '架空', tasks: [task('a', ['src/reader/'])] })).status, 0);
+    commitIn(path.join(dir, '.swarm/worktrees/rs--a'), 'src/reader/mod.rs', 'use crate::trial::judge;\npub fn read() { judge() }\n');
+    const r = cli('verify', 'rs', 'a');
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stdout, /宣言していないモジュール間の依存: reader->trial/);
+  } finally { cleanup(dir); }
+});

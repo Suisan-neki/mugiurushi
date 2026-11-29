@@ -21,6 +21,9 @@ const runDir = run => path.join(swarmDir, 'runs', run);
 const worktree = (run, task) => path.join(swarmDir, 'worktrees', lib.worktreeName(run, task));
 const config = () => JSON.parse(fs.readFileSync(path.join(root, '.claude/swarm/config.json'), 'utf8'));
 const git = (args, cwd = root) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 256 << 20 }).trim();
+// ファイルの一覧は NUL で区切って受け取る。改行区切りでは、core.quotePath によって日本語などの名前が引用された形になる。
+// 名前の中の * や ? は、パターンではなくそのままの名前として扱う。
+const gitPaths = args => execFileSync('git', ['-C', root, '--literal-pathspecs', ...args], { encoding: 'utf8', maxBuffer: 256 << 20 }).split('\0').filter(Boolean);
 const readJson = p => JSON.parse(fs.readFileSync(p, 'utf8'));
 const writeJson = (p, v) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, JSON.stringify(v, null, 2) + '\n'); };
 const fail = msg => { console.error(msg); process.exit(1); };
@@ -64,29 +67,37 @@ function runChecks(commands, cwd, repeat) {
   return results;
 }
 
-/** ある版のファイルの内容の識別子。ファイルがなければ null。 */
-function blob(rev, file) {
-  const r = spawnSync('git', ['-C', root, 'rev-parse', '-q', '--verify', `${rev}:${file}`], { encoding: 'utf8' });
-  return r.status === 0 ? r.stdout.trim() : null;
+/** ある版のファイルのツリーの項目（モードと内容の識別子）。ファイルがなければ null。実行権限だけの変更も区別する。 */
+function entry(rev, file) {
+  const r = spawnSync('git', ['-C', root, '--literal-pathspecs', 'ls-tree', '-z', '--full-tree', rev, '--', file], { encoding: 'utf8' });
+  if (r.status !== 0) return null;
+  const item = r.stdout.split('\0').find(x => x.endsWith(`\t${file}`));
+  return item ? item.slice(0, item.indexOf('\t')) : null;
 }
+
+/** 基準の版からある版までに変わったファイル。名前の変更は、元のファイルの削除と新しいファイルの追加として数える。 */
+const changedFiles = (base, rev) => gitPaths(['diff', '-z', '--name-only', '--no-renames', `${base}...${rev}`]);
 
 /**
  * タスクの変更を、自身の変更と依存先から取り込んだ変更に分ける。名前の変更は、元のファイルの削除と新しいファイルの追加として数える
  * （移動元が担当の外なら、担当の外を消したことになるため）。依存先は、verify を通った版だけを使う。
+ * 依存先の検証した版を取り込んだ後に、依存先の変更を基準の版へ戻した操作も、自身の変更に数える。
  */
 function changesOf(plan, id, head) {
-  const changed = git(['diff', '--name-only', '--no-renames', `${plan.base}...${head}`]).split('\n').filter(Boolean);
+  const changed = changedFiles(plan.base, head);
   const deps = lib.transitiveDeps(plan, id).flatMap(d => {
     const p = path.join(runDir(plan.run), 'results', `${d}.verify.json`);
     const v = fs.existsSync(p) ? readJson(p) : null;
-    return v?.ok ? [{ id: d, head: v.head, owns: taskOf(plan, d).owns }] : [];
+    if (!v?.ok) return [];
+    const merged = spawnSync('git', ['-C', root, 'merge-base', '--is-ancestor', v.head, head]).status === 0;
+    return [{ id: d, head: v.head, owns: taskOf(plan, d).owns, merged, changes: merged ? changedFiles(plan.base, v.head) : [] }];
   });
-  return { ...lib.splitInherited(changed, head, deps, blob), deps };
+  return { ...lib.splitInherited(changed, head, deps, entry), deps };
 }
 
 /** ある版の src/ の Rust のファイルを読む。 */
 function rustFilesAt(rev) {
-  const list = git(['ls-tree', '-r', '--name-only', rev, '--', 'src']).split('\n').filter(p => p.endsWith('.rs'));
+  const list = gitPaths(['ls-tree', '-z', '-r', '--name-only', rev, '--', 'src']).filter(p => p.endsWith('.rs'));
   return list.map(p => ({ path: p, source: git(['show', `${rev}:${p}`]) }));
 }
 
@@ -155,7 +166,7 @@ if (cmd === 'check-plan') {
   const sent = files.filter(f => !lib.isSecretPath(f));
   const skipped = files.filter(f => lib.isSecretPath(f));
   if (sent.length === 0) fail('レビューに送る変更がない');
-  const diff = git(['diff', '--no-renames', `${plan.base}...${head}`, '--', ...sent]);
+  const diff = git(['--literal-pathspecs', 'diff', '--no-renames', `${plan.base}...${head}`, '--', ...sent]);
   const { request, truncated } = lib.buildReviewRequest(t, diff, { model: cfg.model, maxBytes: cfg.max_diff_bytes });
   // 鍵は環境変数から読む。この会話の環境では、プロキシが api.openai.com への要求に資格情報を入れるので、ダミーでよい。
   const key = process.env.OPENAI_API_KEY || 'proxy-injected';
@@ -178,7 +189,7 @@ if (cmd === 'check-plan') {
     if (readJson(v).head !== head) fail(`${id} は verify の後に変わっている。verify をやり直す`);
   }
   const wt = path.join(swarmDir, 'worktrees', `${run}--_integration`);
-  const branch = `swarm/${run}/integration`;
+  const branch = lib.integrationBranch(run);
   // 統合のブランチと作業ツリーは、タスクのブランチから毎回作り直せる。前の統合が残っていれば消してから作る。
   if (fs.existsSync(wt)) spawnSync('git', ['-C', root, 'worktree', 'remove', '--force', wt]);
   spawnSync('git', ['-C', root, 'worktree', 'prune']);
@@ -222,7 +233,7 @@ if (cmd === 'check-plan') {
   for (const id of [...plan.tasks.map(t => t.id), '_integration']) {
     const wt = path.join(swarmDir, 'worktrees', `${run}--${id}`);
     if (fs.existsSync(wt)) spawnSync('git', ['-C', root, 'worktree', 'remove', '--force', wt]);
-    const br = id === '_integration' ? `swarm/${run}/integration` : lib.branchName(run, id);
+    const br = id === '_integration' ? lib.integrationBranch(run) : lib.branchName(run, id);
     spawnSync('git', ['-C', root, 'branch', '-D', br], { stdio: 'ignore' });
   }
   fs.rmSync(runDir(run), { recursive: true, force: true });
