@@ -36,6 +36,16 @@ pub const ACCESS_KEY_ID: &str = "dummy-access-key";
 pub const SECRET_ACCESS_KEY: &str = "dummy-secret-key";
 pub const REGION: &str = "us-east-1";
 
+/// コンテナの /etc/hosts で既定で定義されている名前。
+const RESERVED_HOSTS: [&str; 7] = [
+    "localhost",
+    "ip6-localhost",
+    "ip6-loopback",
+    "ip6-localnet",
+    "ip6-mcastprefix",
+    "ip6-allnodes",
+    "ip6-allrouters",
+];
 const MAX_SUBSTITUTES: usize = 1;
 const MAX_BUCKETS: usize = 8;
 const READY_TIMEOUT_MS: u64 = 120_000;
@@ -119,10 +129,11 @@ pub fn validate(substitutes: &[Substitute], services: &[Service]) -> io::Result<
                 "代用のコンテナの名前は、英小文字で始まり、英小文字か数字で終わる、英小文字・数字・ハイフンだけの32文字以内です",
             ));
         }
-        if sub.service == "localhost" {
-            return Err(invalid(
-                "代用のコンテナの名前に localhost は使えません（対象から見て自分自身になります）",
-            ));
+        if RESERVED_HOSTS.contains(&sub.service.as_str()) {
+            return Err(invalid(format!(
+                "代用のコンテナの名前に {} は使えません（コンテナの /etc/hosts で既定で定義されている名前で、対象から見て代用に届きません）",
+                sub.service
+            )));
         }
         let real = format!("{}-real", sub.service);
         if taken.contains(&sub.service) || taken.contains(&real) {
@@ -341,7 +352,14 @@ mod tests {
                 "{bad}"
             );
         }
+        for host in RESERVED_HOSTS {
+            assert!(
+                validate(&[sub(host, &["uploads"])], &base()).is_err(),
+                "{host}"
+            );
+        }
         assert!(validate(&[sub("localhost", &["uploads"])], &base()).is_err());
+        assert!(validate(&[sub("ip6-allrouters", &["uploads"])], &base()).is_err());
         assert!(validate(&[sub("app", &["uploads"])], &base()).is_err());
         assert!(validate(&[sub("app-real", &["uploads"])], &base()).is_err());
         let mut with_alias = base();
