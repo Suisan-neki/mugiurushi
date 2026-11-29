@@ -20,6 +20,7 @@ mod overview;
 mod plan;
 mod repository_map;
 mod snapshot;
+mod stand_ins;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
