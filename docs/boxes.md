@@ -27,7 +27,7 @@
 
 例は [`examples/box-http/recipe.json`](../examples/box-http/recipe.json)。runtimeは `http` で、対象のコンテナ `orders` へ `POST /orders` を1回送る。本文は [`order.json`](../examples/box-http/order.json)。`source.commit` は、この例のファイル（app.py など）が入る前のコミットを指している。実行するときは、この例のファイルを含むコミットに書き換える。
 
-対象のコンテナのイメージは `python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016`（python:3.12-slim）で、`files` で `app.py` を置き、`command` で起動する。このイメージにENTRYPOINTがあるかは `docker image inspect` で確かめる。
+対象のコンテナのイメージは `python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016`（python:3.12-slim）で、`files` で `app.py` を置き、`command` で起動する。このイメージのENTRYPOINTは null、CMD は `["python3"]` で、`command` で起動できる（`docker image inspect` で確かめた、まとめ役の確認）。
 
 HTTP操作の本文（`body_file`）には `{{test_value}}` の置き換えが効かない（#256で確かめた）。本文は固定したコミットのファイルをそのまま送る。そのため例の判定条件は、本文のファイルに入れた架空の固定の文字列（`FAKE-CBC-0042`、`FAKE-YAMADA-HANAKO`）を使う。
 
@@ -92,7 +92,7 @@ Issue #257 の本文による。
 
 ## 例のアプリ
 
-[`examples/box-http/app.py`](../examples/box-http/app.py) は、標準ライブラリだけで動く架空の注文アプリである。`0.0.0.0:8080` で待ち受け、`GET /health` に200を返す。`POST /orders` の本文（JSON、64KiBまで）を読み、環境変数 `LAB_API_URL` の `/api/orders` へJSONでPOSTする（待ち時間の上限は5秒）。送るJSONは、受け取った `test_code` と `patient_name` をそのまま含む。これは「外部の検査会社へ患者の氏名を送ってしまう」架空の誤りである。外部の応答の状態コードと本文を返す。外部へ送れなかったときは502と短い理由を返す。`Content-Length` が無い・不正・64KiB超、本文が短い、JSONが `test_code` と `patient_name` を持たないときは400で、外部へ送らない。
+[`examples/box-http/app.py`](../examples/box-http/app.py) は、標準ライブラリだけで動く架空の注文アプリである。`0.0.0.0:8080` で待ち受け、`GET /health` に200を返す。`POST /orders` の本文（JSON、64KiBまで）を読み、環境変数 `LAB_API_URL` の `/api/orders` へJSONでPOSTする（待ち時間の上限は5秒）。送るJSONは、受け取ったJSONの中身（`patient_name` を含む）をそのまま含む。これは「外部の検査会社へ患者の氏名を送ってしまう」架空の誤りである。外部の応答の状態コード、本文、Content-Type（無ければ `application/octet-stream`）を返す。外部へ送れなかったときは502と短い理由を返す。`Content-Length` が無い・不正・64KiB超、本文が短い、JSONとして読めない、または `test_code` がないときは400で、外部へ送らない。
 
 ## 実際に動かして確かめたこと
 

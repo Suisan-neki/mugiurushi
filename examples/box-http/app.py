@@ -3,7 +3,7 @@
 #
 # この例は、次の架空の誤りを見つけるためのものである。
 # 「外部の検査会社へ、検査の番号だけでよいのに患者の氏名まで送ってしまう」。
-# 下の forward() は、受け取った test_code と patient_name をそのまま外部へ送る。
+# 下の forward() は、受け取ったJSON（test_code と patient_name を含む）をそのまま外部へ送る。
 # 送り先は環境変数 LAB_API_URL（例 http://lab.example.jp）で決め、コードに書かない。
 import json
 import os
@@ -16,13 +16,10 @@ FORWARD_TIMEOUT = 5
 
 
 def forward(order):
-    """注文を外部の検査会社のAPIへ送る。(状態コード, 本文) を返す。"""
+    """注文を外部の検査会社のAPIへ送る。(状態コード, 本文, Content-Type) を返す。"""
     url = os.environ["LAB_API_URL"].rstrip("/") + "/api/orders"
-    # 架空の誤り：患者の氏名まで外部へ送っている。
-    payload = {
-        "test_code": order["test_code"],
-        "patient_name": order["patient_name"],
-    }
+    # 架空の誤り：受け取ったJSONの中身（患者の氏名を含む）を、そのまま外部へ送っている。
+    payload = order
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -31,9 +28,9 @@ def forward(order):
     )
     try:
         with urllib.request.urlopen(request, timeout=FORWARD_TIMEOUT) as response:
-            return response.status, response.read()
+            return response.status, response.read(), response.headers.get("Content-Type")
     except urllib.error.HTTPError as error:
-        return error.code, error.read()
+        return error.code, error.read(), error.headers.get("Content-Type")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -80,17 +77,16 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(order, dict):
                 raise ValueError("not an object")
             order["test_code"]
-            order["patient_name"]
         except (ValueError, KeyError):
-            self.reply(400, "JSON with test_code and patient_name is required\n")
+            self.reply(400, "JSON with test_code is required\n")
             return
         try:
-            status, data = forward(order)
+            status, data, content_type = forward(order)
         except (urllib.error.URLError, OSError, KeyError) as error:
             reason = type(error).__name__
             self.reply(502, f"lab api unreachable: {reason}\n")
             return
-        self.reply(status, data, "application/json")
+        self.reply(status, data, content_type or "application/octet-stream")
 
     def log_message(self, format, *args):
         print("%s %s" % (self.address_string(), format % args), flush=True)

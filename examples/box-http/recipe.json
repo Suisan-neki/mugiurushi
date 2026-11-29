@@ -6,7 +6,7 @@
     "commit": "084e3c99d0c7fc0f975b80a949c5061f3c163589",
     "path": "examples/box-http/app.py",
     "line": 1,
-    "end_line": 100
+    "end_line": 96
   },
   "runtime": "http",
   "entrypoint": "/orders",
