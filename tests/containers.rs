@@ -306,6 +306,46 @@ fn tag_without_digest_is_rejected() {
 }
 
 #[test]
+fn http_operation_is_rejected_for_node_and_python_trials() {
+    // Node・Pythonの試行にHTTPの操作先があると、実行時はHTTPの操作だけを行い、起動ファイルを動かさない。
+    // その応答で「終了コード0で終わる」などの判定条件が合格になるので、検査で拒否する。
+    let commit = "a".repeat(40);
+    let base = recipe(
+        &commit,
+        vec![nginx("web", ServiceRole::App)],
+        TrialFault::Normal,
+        vec![
+            check(
+                "exit",
+                "正常に終わる",
+                CheckMethod::ExitCode,
+                Expectation::Zero,
+                "",
+            ),
+            check(
+                "body",
+                "応答を出す",
+                CheckMethod::Stdout,
+                Expectation::Contains,
+                "Welcome to nginx",
+            ),
+        ],
+    );
+    validate_recipe(&base).unwrap();
+    for (runtime, entrypoint) in [(Runtime::Node, "main.js"), (Runtime::Python3, "main.py")] {
+        let mut recipe = base.clone();
+        recipe.runtime = runtime.clone();
+        recipe.entrypoint = entrypoint.into();
+        let error =
+            validate_recipe(&recipe).expect_err("HTTPの操作先を持つNode・Pythonの試行は拒否する");
+        assert!(
+            error.to_string().contains("HTTPの操作先は"),
+            "{runtime:?}: {error}"
+        );
+    }
+}
+
+#[test]
 fn a_file_missing_from_the_pinned_commit_is_rejected_before_anything_starts() {
     let (directory, root, commit) = fixture();
     let mut web = nginx("web", ServiceRole::App);

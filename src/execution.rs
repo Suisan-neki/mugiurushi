@@ -217,6 +217,11 @@ pub fn validate_recipe(recipe: &Recipe) -> io::Result<()> {
     } else if recipe.browser.is_some() {
         return Err(invalid("ブラウザ操作はbrowserの試行だけで指定できます"));
     }
+    // Node・Pythonの試行にHTTPの操作先があると、実行時はHTTPの操作の枝が先に当たり、起動ファイルを動かさない。
+    // その応答が終了コード0・標準出力として記録され、対象プログラムの判定条件が合格になるので拒否する。
+    if !http && !browser && recipe.http.is_some() {
+        return Err(invalid("HTTPの操作先は、httpの試行だけで指定できます"));
+    }
     if http {
         if recipe.containers.is_none() || recipe.http.is_none() {
             return Err(invalid(
