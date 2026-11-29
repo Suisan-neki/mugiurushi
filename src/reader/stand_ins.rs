@@ -121,9 +121,16 @@ impl Call<'_> {
     }
 }
 
-fn find_calls<'a>(text: &'a str, masked: &'a str, re: &Regex) -> Vec<(Call<'a>, String)> {
+/// 対象の呼び出し（`keep` が真のもの）に絞ってから、上限を数える。上限で捨てた件数は `dropped` に足す。
+fn find_calls<'a>(
+    text: &'a str,
+    masked: &'a str,
+    re: &Regex,
+    keep: impl Fn(&Call, &str) -> bool,
+    dropped: &mut usize,
+) -> Vec<(Call<'a>, String)> {
     let mut out = vec![];
-    for c in re.captures_iter(masked).take(MAX_CALLS_PER_PATTERN) {
+    for c in re.captures_iter(masked) {
         let Some(m) = c.get(0) else { continue };
         let start = m.end();
         let limit = (start + MAX_ARGS_BYTES).min(masked.len());
@@ -145,16 +152,22 @@ fn find_calls<'a>(text: &'a str, masked: &'a str, re: &Regex) -> Vec<(Call<'a>, 
         while !text.is_char_boundary(end) || !masked.is_char_boundary(end) {
             end -= 1;
         }
-        out.push((
-            Call {
-                text,
-                head: m.start(),
-                args_start: start,
-                args: &text[start..end],
-                masked_args: &masked[start..end],
-            },
-            c.get(1).map_or("", |g| g.as_str()).to_string(),
-        ));
+        let call = Call {
+            text,
+            head: m.start(),
+            args_start: start,
+            args: &text[start..end],
+            masked_args: &masked[start..end],
+        };
+        let name = c.get(1).map_or("", |g| g.as_str()).to_string();
+        if !keep(&call, &name) {
+            continue;
+        }
+        if out.len() >= MAX_CALLS_PER_PATTERN {
+            *dropped += 1;
+            continue;
+        }
+        out.push((call, name));
     }
     out
 }
@@ -287,12 +300,23 @@ struct Found {
     reason: String,
 }
 
+/// `from` から先の空白（全角を含む）を、文字単位で読み飛ばす。
+fn skip_space(s: &str, mut from: usize) -> usize {
+    while let Some(c) = s[from..].chars().next().filter(|c| c.is_whitespace()) {
+        from += c.len_utf8();
+    }
+    from
+}
 fn aws_switch(tech: Tech, call: &Call, masked: &str, path: &str) -> Switch {
     let var = tech.env_var().unwrap_or_default();
     let found = rx!(r"\bendpoint_url\s*=|\bendpoint\s*:")
         .find_iter(call.masked_args)
-        .find(|m| !call.masked_args[m.end()..].starts_with('='));
-    let Some(m) = found else {
+        .find(|m| !call.masked_args[m.end()..].starts_with('='))
+        .map(|m| skip_space(call.args, m.end()))
+        .map(|start| (start, value_end(call.masked_args, start)))
+        // `endpoint_url=None`・`endpoint: undefined` は、指定が無いのと同じ。
+        .filter(|(a, b)| !matches!(call.args[*a..*b].trim(), "None" | "undefined"));
+    let Some((start, end)) = found else {
         return Switch {
             method: SwitchMethod::SdkEnvironment,
             setting: Some(var.into()),
@@ -306,15 +330,6 @@ fn aws_switch(tech: Tech, call: &Call, masked: &str, path: &str) -> Switch {
             ),
         };
     };
-    let mut start = m.end();
-    while let Some(c) = call.args[start..]
-        .chars()
-        .next()
-        .filter(|c| c.is_whitespace())
-    {
-        start += c.len_utf8();
-    }
-    let end = value_end(call.masked_args, start);
     let r = resolve(call, masked, path, start, end);
     match r.value {
         Val::Env(name) => Switch {
@@ -371,9 +386,24 @@ fn aws_kind(tech: Tech, s: &Switch) -> (Kind, String) {
 }
 
 fn http_found(call: &Call, masked: &str, path: &str) -> Option<Found> {
-    let end = value_end(call.masked_args, 0);
-    let r = resolve(call, masked, path, 0, end);
     let call_line = line_at(call.text, call.head);
+    let first_end = value_end(call.masked_args, 0);
+    let first = &call.args[..first_end];
+    let keyword = |s: &str| rx!(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*=").is_match(s) && !s.contains("==");
+    let range = if first.trim().is_empty() || keyword(first) {
+        // 位置引数が無い。キーワード引数 `url=` があればそれを接続先として読む。
+        rx!(r"\burl\s*=")
+            .find_iter(call.masked_args)
+            .find(|m| !call.masked_args[m.end()..].starts_with('='))
+            .map(|m| skip_space(call.args, m.end()))
+            .map(|a| (a, value_end(call.masked_args, a)))
+    } else {
+        Some((0, first_end))
+    };
+    let Some((start, end)) = range else {
+        return Some(unknown_http(call, path, call_line, vec![]));
+    };
+    let r = resolve(call, masked, path, start, end);
     let (method, setting, detail, kind, reason, references) = match r.value {
         Val::Env(name) => (
             SwitchMethod::AppSetting,
@@ -390,10 +420,10 @@ fn http_found(call: &Call, masked: &str, path: &str) -> Option<Found> {
         ),
         Val::Literal(url) => {
             let lower = url.to_ascii_lowercase();
-            if url.is_empty() || url.starts_with('/') {
+            if url.is_empty() || (url.starts_with('/') && !url.starts_with("//")) {
                 return None; // アプリ自身のAPI（同じ起源）。外部依存にしない。
             }
-            let origin = rx!(r"^(https?://[^/?#\s]*)")
+            let origin = rx!(r"^((?:https?:)?//[^/?#\s]*)")
                 .captures(&lower)
                 .map_or(String::new(), |c| c[1].to_string());
             let reason = if lower.starts_with("https://") {
@@ -404,6 +434,10 @@ fn http_found(call: &Call, masked: &str, path: &str) -> Option<Found> {
                 format!(
                     "接続先（`{origin}`）がコードに直接書かれていて差し替えられない。試験用ネットワークで同じ名前を受ければ届く可能性はあるが、\
                      外部の本物の名前を試験の中で奪うことになるので、箱は提案しない。"
+                )
+            } else if lower.starts_with("//") {
+                format!(
+                    "接続先（`{origin}`）がスキームの無い外部のURLとして、コードに直接書かれていて差し替えられない。箱は提案しない。"
                 )
             } else {
                 return Some(unknown_http(call, path, call_line, r.references));
@@ -454,12 +488,17 @@ fn unknown_http(_call: &Call, path: &str, call_line: usize, references: Vec<Refe
     }
 }
 
-fn scan_file(path: &str, text: &str) -> Vec<Found> {
+fn scan_file(path: &str, text: &str, dropped: &mut usize) -> Vec<Found> {
     let masked = mask(text, path.ends_with(".rs"), path.ends_with(".py"));
     let mut out = vec![];
     // AWS SDK
-    let mut aws = find_calls(text, &masked, rx!(r"\.\s*(?:client|resource)\s*\("));
-    aws.retain(|(c, _)| rx!(r#"^\s*["'](?:s3|dynamodb|cognito-idp)["']"#).is_match(c.args));
+    let aws = find_calls(
+        text,
+        &masked,
+        rx!(r"\.\s*(?:client|resource)\s*\("),
+        |c, _| rx!(r#"^\s*["'](?:s3|dynamodb|cognito-idp)["']"#).is_match(c.args),
+        dropped,
+    );
     let mut aws: Vec<(Call, Tech)> = aws
         .into_iter()
         .map(|(c, _)| {
@@ -478,10 +517,9 @@ fn scan_file(path: &str, text: &str) -> Vec<Found> {
         text,
         &masked,
         rx!(r"\b(S3Client|DynamoDBClient|CognitoIdentityProviderClient)\s*\("),
+        |c, _| !masked[..c.head].trim_end().ends_with("class"),
+        dropped,
     ) {
-        if masked[..c.head].trim_end().ends_with("class") {
-            continue;
-        }
         let tech = match name.as_str() {
             "S3Client" => Tech::S3,
             "DynamoDBClient" => Tech::DynamoDb,
@@ -510,7 +548,7 @@ fn scan_file(path: &str, text: &str) -> Vec<Found> {
         rx!(r"\bfetch\s*\("),
     ];
     for re in patterns {
-        for (c, _) in find_calls(text, &masked, re) {
+        let keep = |c: &Call, _: &str| {
             let head = &masked[c.head..];
             if head.starts_with("fetch") {
                 let before = masked[..c.head].trim_end();
@@ -519,7 +557,7 @@ fn scan_file(path: &str, text: &str) -> Vec<Found> {
                     || before.ends_with("def")
                     || before.ends_with("fn")
                 {
-                    continue;
+                    return false;
                 }
             }
             // `urlopen(req)` の `req` が `urllib.request.Request(...)` の代入なら、Request の側で数えている。
@@ -532,10 +570,13 @@ fn scan_file(path: &str, text: &str) -> Vec<Found> {
                     ))
                     .expect("識別子はエスケープ済み");
                     if assigned.is_match(&masked) {
-                        continue;
+                        return false;
                     }
                 }
             }
+            true
+        };
+        for (c, _) in find_calls(text, &masked, re, keep, dropped) {
             if let Some(f) = http_found(&c, &masked, path) {
                 out.push(f);
             }
@@ -620,8 +661,9 @@ pub fn propose(snapshot: &Snapshot) -> Proposals {
     let mut index: HashMap<(String, String, SwitchMethod, Option<String>, String), usize> =
         HashMap::new();
     let mut dropped = 0usize;
+    let mut call_dropped = 0usize;
     for (path, text) in read_files(snapshot) {
-        for f in scan_file(path, text) {
+        for f in scan_file(path, text, &mut call_dropped) {
             let key = (
                 f.path.clone(),
                 f.tech.name().to_string(),
@@ -675,6 +717,11 @@ pub fn propose(snapshot: &Snapshot) -> Proposals {
         });
     if unread {
         notes.push("読んでいないファイルがあり、見つけていない依存がありうる。".into());
+    }
+    if call_dropped > 0 {
+        notes.push(format!(
+            "1つのファイルで同じ種類の呼び出しが{MAX_CALLS_PER_PATTERN}件を超えたため、{call_dropped}件を読んでいない。"
+        ));
     }
     if dropped > 0 {
         notes.push(format!(
@@ -1045,6 +1092,66 @@ mod tests {
         )]);
         let kinds: Vec<_> = p.dependencies.iter().map(|d| d.kind).collect();
         assert_eq!(kinds, [Kind::Undetermined, Kind::NotProposed]);
+    }
+
+    #[test]
+    fn review_round_two_cases() {
+        // 対象外の呼び出しが60件を超えても、後ろの対象を落とさない。
+        let mut src = String::from("import boto3\n");
+        for _ in 0..70 {
+            src.push_str("x = foo.client(\"sqs\")\n");
+        }
+        src.push_str("s3 = boto3.client(\"s3\")\n");
+        let p = inline(&[("a.py", &src)]);
+        assert_eq!(p.dependencies.len(), 1);
+        assert!(!p.notes.iter().any(|n| n.contains("読んでいない呼び出し")));
+        // 対象が上限を超えたら notes に書く。
+        let many = "import requests\n".to_string() + &"requests.get(u)\n".repeat(61);
+        assert!(
+            inline(&[("b.py", &many)])
+                .notes
+                .iter()
+                .any(|n| n.contains("1件を読んでいない"))
+        );
+        // None / undefined は指定が無いのと同じ。
+        let p = inline(&[
+            (
+                "c.py",
+                "import boto3\nboto3.client(\"s3\", endpoint_url=None)\n",
+            ),
+            ("d.ts", "new S3Client({ endpoint: undefined });\n"),
+        ]);
+        assert!(
+            p.dependencies
+                .iter()
+                .all(|d| d.switch.method == SwitchMethod::SdkEnvironment)
+        );
+        // url= キーワード。
+        let p = inline(&[(
+            "e.py",
+            "import requests\nrequests.get(url=\"https://kw.example.invalid/\", timeout=3)\nrequests.post(json={}, url=os.environ[\"KW_URL\"])\nrequests.get(timeout=3)\n",
+        )]);
+        let ms: Vec<_> = p
+            .dependencies
+            .iter()
+            .map(|d| (d.kind, d.switch.method))
+            .collect();
+        assert_eq!(
+            ms,
+            [
+                (Kind::NotProposed, SwitchMethod::Hardcoded),
+                (Kind::Box, SwitchMethod::AppSetting),
+                (Kind::Undetermined, SwitchMethod::Unknown)
+            ]
+        );
+        // `//host` は外部の固定の接続先。`/path` だけがアプリ自身。
+        let p = inline(&[(
+            "f.ts",
+            "fetch(\"//cdn.example.invalid/x.js\");\nfetch(\"/api/x\");\n",
+        )]);
+        assert_eq!(p.dependencies.len(), 1);
+        assert_eq!(p.dependencies[0].switch.method, SwitchMethod::Hardcoded);
+        assert!(p.dependencies[0].reason.contains("//cdn.example.invalid"));
     }
 
     #[test]
