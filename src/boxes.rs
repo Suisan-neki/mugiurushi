@@ -103,6 +103,11 @@ fn host_name(name: &str) -> bool {
         })
 }
 
+/// 数字とドットだけの形（IPv4 の形）。DNS を通らないので、箱の名前・別名には使えない。
+fn ipv4_shape(name: &str) -> bool {
+    name.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
 fn path_ok(path: &str) -> bool {
     path.starts_with('/')
         && path.len() <= MAX_PATH_BYTES
@@ -148,6 +153,11 @@ pub fn validate(boxes: &[BoxSpec], services: &[Service]) -> io::Result<()> {
                 return Err(invalid(format!(
                     "箱 {} の別名 {n} は、英小文字・数字・ハイフンのラベルをドットでつないだ253文字以内のホスト名（各ラベルの先頭と末尾は英小文字か数字）にしてください",
                     b.name
+                )));
+            }
+            if ipv4_shape(n) {
+                return Err(invalid(format!(
+                    "箱の名前・別名 {n} は IPv4 アドレスの形（数字とドットだけ）です。DNS を通らず箱に届かないため使えません"
                 )));
             }
             if RESERVED_HOSTS.contains(n) {
@@ -213,7 +223,7 @@ fn validate_responses(name: &str, responses: &[BoxResponse]) -> io::Result<()> {
                 r.status
             )));
         }
-        if matches!(r.status, 204 | 304) && !r.body.is_empty() {
+        if matches!(r.status, 204 | 205 | 304) && !r.body.is_empty() {
             return Err(invalid(format!(
                 "箱 {name} の応答 {} は本文を持てない状態コードです。本文を空にしてください",
                 r.status
@@ -265,8 +275,8 @@ fn secret_header(lower: &str) -> bool {
         "x-auth-token",
         "x-amz-security-token",
     ];
-    const PARTS: [&str; 7] = [
-        "token", "secret", "password", "passwd", "api-key", "apikey", "session",
+    const PARTS: [&str; 9] = [
+        "token", "secret", "password", "passwd", "api-key", "apikey", "session", "key", "auth",
     ];
     EXACT.contains(&lower)
         || PARTS.iter().any(|p| lower.contains(p))
@@ -449,7 +459,16 @@ fn haystack(r: &ReceivedRequest) -> String {
     parts.join("\n")
 }
 
+/// 伏せた値かどうか（`mask_headers` が書く形）。
+fn is_masked(value: &str) -> bool {
+    value.starts_with("(伏せた。") && value.ends_with("バイト)")
+}
+
 /// 記録から、判定条件を評価する。`check.method` は見ない。
+///
+/// 伏せたヘッダーがあっても `not_contains` を未観測にはしない。認証のヘッダーはほぼすべての要求に付くので、
+/// 未観測にすると `not_contains` が使えなくなる。代わりに、伏せたヘッダーの件数を detail に書き、
+/// 値を照合していないことを `unconfirmed` で示す。
 pub fn evaluate(
     check: &TrialCheck,
     records: Option<&[BoxRecord]>,
@@ -485,6 +504,10 @@ pub fn evaluate(
     let all: Vec<&ReceivedRequest> = selected.iter().flat_map(|r| r.requests.iter()).collect();
     let declared = all.iter().filter(|r| r.response.is_some()).count();
     let default = all.len() - declared;
+    let masked: usize = all
+        .iter()
+        .map(|r| r.headers.iter().filter(|(_, v)| is_masked(v)).count())
+        .sum();
     let found = all.iter().any(|r| haystack(r).contains(text));
     let full = selected.iter().all(|r| {
         r.log_read
@@ -517,7 +540,7 @@ pub fn evaluate(
         }
     }
     let base = format!(
-        "箱（{names}）が受け取った要求{}件（宣言した応答{declared}件、既定の応答{default}件）を、方法・パス・問い合わせ・伏せた後のヘッダー・本文で照合した。伏せたヘッダーの値は照合に使っていない",
+        "箱（{names}）が受け取った要求{}件（宣言した応答{declared}件、既定の応答{default}件）を、方法・パス・問い合わせ・伏せた後のヘッダー・本文で照合した。伏せたヘッダー{masked}件の値は照合していない",
         all.len()
     );
     let tail = if notes.is_empty() {
@@ -1042,6 +1065,44 @@ mod tests {
             .0,
             Observed::Pass
         );
+    }
+
+    #[test]
+    fn masks_key_and_auth_names() {
+        let out = mask_headers(&[
+            ("X-Auth-Key".into(), "abcd".into()),
+            ("Ocp-Apim-Subscription-Key".into(), "zz".into()),
+            ("Accept".into(), "*/*".into()),
+        ]);
+        assert_eq!(out[0].1, "(伏せた。4バイト)");
+        assert_eq!(out[1].1, "(伏せた。2バイト)");
+        assert_eq!(out[2].1, "*/*");
+    }
+
+    #[test]
+    fn validate_rejects_ipv4_shape_and_205_body() {
+        assert!(!ok(bx("lab", &["10.0.0.5"])));
+        assert!(!ok(bx("lab", &["192.168.1.1"])));
+        assert!(ok(bx("lab", &["10.example"])));
+        let mut b = bx("lab", &[]);
+        b.responses = vec![resp(None, "/", 205, "x")];
+        assert!(!ok(b.clone()));
+        b.responses = vec![resp(None, "/", 205, "")];
+        assert!(ok(b));
+    }
+
+    #[test]
+    fn evaluate_reports_masked_count() {
+        let mut q = req(1, "GET", "/", "", None);
+        q.headers = mask_headers(&[
+            ("Authorization".into(), "a".into()),
+            ("Cookie".into(), "b".into()),
+            ("Host".into(), "h".into()),
+        ]);
+        let r = vec![rec("lab", vec![q], Delivery::Received)];
+        let (o, d) = evaluate(&check(Expectation::NotContains, None), Some(&r), "zzz");
+        assert_eq!(o, Observed::Pass);
+        assert!(d.contains("伏せたヘッダー2件の値は照合していない"));
     }
 
     #[test]
