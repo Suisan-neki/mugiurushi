@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "check_id": "box-http",
+  "source": {
+    "repository": "Suisan-neki/mugiurushi",
+    "commit": "084e3c99d0c7fc0f975b80a949c5061f3c163589",
+    "path": "examples/box-http/app.py",
+    "line": 1,
+    "end_line": 100
+  },
+  "runtime": "http",
+  "entrypoint": "/orders",
+  "args": [],
+  "input": {},
+  "criterion": {
+    "assertion": "eel.trial",
+    "subject": "box-http"
+  },
+  "timeout_ms": 90000,
+  "trial": {
+    "schema_version": 1,
+    "fault": "normal",
+    "storage": null,
+    "readback": null,
+    "checks": [
+      {
+        "id": "test-code-sent",
+        "scope": "検査会社へ届いた要求に検査の番号が含まれること",
+        "method": "box_received",
+        "target": "lab-api",
+        "expect": "contains",
+        "text": "FAKE-CBC-0042"
+      },
+      {
+        "id": "patient-name-not-sent",
+        "scope": "検査会社へ届いた要求に患者の氏名が含まれないこと",
+        "method": "box_received",
+        "target": "lab-api",
+        "expect": "not_contains",
+        "text": "FAKE-YAMADA-HANAKO"
+      }
+    ]
+  },
+  "containers": {
+    "services": [
+      {
+        "name": "orders",
+        "image": "python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+        "role": "app",
+        "expose": 8080,
+        "env": {
+          "LAB_API_URL": "http://lab.example.jp"
+        },
+        "files": [
+          {
+            "from": "examples/box-http/app.py",
+            "to": "/app/app.py"
+          }
+        ],
+        "ready": {
+          "http": {
+            "path": "/health",
+            "tls": false
+          }
+        },
+        "ready_timeout_ms": 60000,
+        "command": [
+          "python3",
+          "/app/app.py"
+        ]
+      }
+    ],
+    "boxes": [
+      {
+        "name": "lab-api",
+        "aliases": [
+          "lab.example.jp"
+        ],
+        "protocol": "http",
+        "port": 80,
+        "responses": [
+          {
+            "method": "POST",
+            "path": "/api/orders",
+            "status": 201,
+            "body": "{\"order_id\":\"FAKE-LAB-0001\"}",
+            "content_type": "application/json"
+          }
+        ]
+      }
+    ]
+  },
+  "http": {
+    "service": "orders",
+    "method": "POST",
+    "path": "/orders",
+    "body_file": "examples/box-http/order.json",
+    "content_type": "application/json"
+  }
+}
