@@ -65,8 +65,12 @@ fn bucket_name(name: &str) -> bool {
         && name.chars().last().is_some_and(alnum)
         && !name.contains("..")
         && !ipv4_shape(name)
-        && !name.starts_with("xn--")
-        && !name.ends_with("-s3alias")
+        && !["xn--", "sthree-", "amzn-s3-demo-"]
+            .iter()
+            .any(|p| name.starts_with(p))
+        && !["-s3alias", "--ol-s3", ".mrap", "--x-s3", "--table-s3"]
+            .iter()
+            .any(|p| name.ends_with(p))
 }
 
 /// 対象へ渡す環境変数。
@@ -285,7 +289,13 @@ mod tests {
             ".abc",
             "abc.",
             "xn--abc",
+            "sthree-abc",
+            "amzn-s3-demo-abc",
             "abc-s3alias",
+            "abc--ol-s3",
+            "abc.mrap",
+            "abc--x-s3",
+            "abc--table-s3",
             "a_b",
         ] {
             assert!(!bucket_name(ng), "{ng}");
@@ -319,8 +329,9 @@ mod tests {
         assert!(validate(&[sub("app", &["uploads"])], &base()).is_err());
         assert!(validate(&[sub("app-real", &["uploads"])], &base()).is_err());
         let mut with_alias = base();
-        with_alias[0].aliases.push("files.example".into());
-        assert!(validate(&[sub("files.example", &["uploads"])], &with_alias).is_err());
+        with_alias[0].aliases.push("storage".into());
+        assert!(validate(&[sub("storage", &["uploads"])], &with_alias).is_err());
+        assert!(validate(&[sub("other", &["uploads"])], &with_alias).is_ok());
         // `<service>-real` が既存の名前と重なる。
         let mut named = base();
         named.push(svc("s3-real", ServiceRole::Other));
