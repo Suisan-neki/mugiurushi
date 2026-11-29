@@ -212,10 +212,16 @@ GET /api/v1/architectureのlayoutsに、保存した構成モデルのmodel_id�
 
 ### 読取記録の参照
 
-`read`または`open`にGitHub URLとreferenceを渡すと、サーバーが取得したコミットと本文を保存する。`analyze`・`overview`・`architecture`・`inquire`・`function`・`file`・`plan`はrepositoryと40桁のcommitで保存済みの記録を参照する。snapshotやfilesを入力すると400を返す。ライブラリのReaderRequestによるオフライン解析はHTTPには公開しない。
+`read`または`open`にGitHub URLとreferenceを渡すと、サーバーが取得したコミットと本文を保存する。`analyze`・`overview`・`architecture`・`inquire`・`function`・`file`・`plan`・`stand_ins`はrepositoryと40桁のcommitで保存済みの記録を参照する。snapshotやfilesを入力すると400を返す。ライブラリのReaderRequestによるオフライン解析はHTTPには公開しない。
 
 ```json
 {"operation":"analyze","repository":"owner/repository","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","path":"src/main.rs","line":1}
+```
+
+`stand_ins`は、保存済みの読取記録から外部依存（S3・DynamoDB・Cognito・HTTP）ごとの代用・箱の提案とレシピの下書きを返す。形と限界は[外部依存の代用と箱の提案](stand-ins.md)を参照する。
+
+```json
+{"operation":"stand_ins","repository":"owner/repository","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 ```
 
 画面版のトークンはHTMLにも含まれ、同じ端末内の別プロセス・利用者を認証するものではない。API専用モードはHTMLを配信せず、所有者だけが読めるトークンファイルを使う。
