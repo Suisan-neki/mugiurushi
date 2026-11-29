@@ -1,4 +1,9 @@
 //! 固定した一つの事例版から、確認相手へ見せる資料を作る。原文ログや認証情報は出力しない。
+//!
+//! 判定条件ごとの再現度（#258、docs/fidelity.md）：観測の経路上のサービスが本物・代用・箱のどれだったかを、
+//! 判定の隣に文字で示す（`ReportObservation::fidelity` の文と `fidelity_summary`）。サービスごとの再現度は
+//! 根拠ごとに1回（`EvidenceReference::services`）。再現度の無い古い記録からは、JSON に項目を出さず、
+//! HTML にも再現度の欄を出さない（「記録なし」とは書かない。記録がないことを本物と読ませないため、欄ごと省く）。
 use crate::{
     profile,
     workspace::{self, Check, CheckView, CodeReference, Decision, Workspace},
@@ -13,6 +18,53 @@ pub struct ReportObservation {
     pub source: String,
     pub expected: String,
     pub observed: Option<crate::trial::Observed>,
+    /// 観測の経路上のサービスの再現度を表す文。古い記録にはない。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fidelity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fidelity_summary: Option<crate::fidelity::Summary>,
+}
+impl ReportObservation {
+    pub fn from_item(i: &crate::trial::SummaryItem) -> Self {
+        Self {
+            id: i.id.clone(),
+            scope: i.scope.clone(),
+            source: i.source.clone(),
+            expected: i.expected.clone(),
+            observed: i.observed,
+            fidelity: i.fidelity.clone(),
+            fidelity_summary: i.fidelity_summary,
+        }
+    }
+}
+fn summary_tag(s: crate::fidelity::Summary) -> &'static str {
+    use crate::fidelity::Summary::*;
+    match s {
+        Real => "再現度：本物",
+        Unspecified => "再現度：指定なし",
+        Substitute => "再現度：代用を経た判定",
+        Box => "再現度：箱を経た判定",
+        Mixed => "再現度：代用と箱を経た判定",
+        ThroughConfiguration => "再現度：構成に代用・箱を含む判定",
+        NoService => "再現度：サービスを経ない判定",
+    }
+}
+fn fidelity_word(f: crate::fidelity::Fidelity) -> &'static str {
+    use crate::fidelity::Fidelity::*;
+    match f {
+        Real => "本物",
+        Substitute => "代用",
+        Box => "箱",
+        Unspecified => "指定なし",
+    }
+}
+fn origin_word(o: crate::fidelity::Origin) -> &'static str {
+    use crate::fidelity::Origin::*;
+    match o {
+        Declared => "レシピの指定",
+        Platform => "基盤が置いた",
+        Unspecified => "指定なし",
+    }
 }
 #[derive(Debug, Serialize)]
 pub struct EvidenceReference {
@@ -22,6 +74,9 @@ pub struct EvidenceReference {
     pub source: Option<CodeReference>,
     pub review_profile: Option<profile::Selection>,
     pub observations: Vec<ReportObservation>,
+    /// サービスごとの再現度（根拠ごとに1回）。古い記録・コンテナを使わない試行にはない。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<crate::fidelity::ServiceFidelity>,
     pub kind: &'static str,
     pub scope: String,
 }
@@ -145,17 +200,15 @@ pub fn build(workspace: Workspace) -> io::Result<Report> {
                         .find(|v| v.id == e.id)
                         .and_then(|v| v.summary.as_ref())
                         .map_or_else(Vec::new, |s| {
-                            s.items
-                                .iter()
-                                .map(|i| ReportObservation {
-                                    id: i.id.clone(),
-                                    scope: i.scope.clone(),
-                                    source: i.source.clone(),
-                                    expected: i.expected.clone(),
-                                    observed: i.observed,
-                                })
-                                .collect()
+                            s.items.iter().map(ReportObservation::from_item).collect()
                         }),
+                    services: current
+                        .evidence
+                        .iter()
+                        .find(|v| v.id == e.id)
+                        .and_then(|v| v.summary.as_ref())
+                        .and_then(|s| s.containers.as_ref())
+                        .map_or_else(Vec::new, |c| c.fidelity.clone()),
                     kind: if e.reported.is_some() {
                         "外部からの報告。基盤による実行・独立検証ではない"
                     } else if e.execution.is_some() {
@@ -427,13 +480,31 @@ pub fn html(report: &Report) -> io::Result<String> {
                     escape(&reference.scope)
                 ));
                 for item in &reference.observations {
+                    // 再現度は文字で示す（色に頼らない）。記録のない古い項目は欄ごと省く。
+                    let fidelity = item.fidelity_summary.map_or_else(String::new, |s| {
+                        format!(
+                            "。<strong>{}</strong>：{}",
+                            summary_tag(s),
+                            escape(&item.fidelity)
+                        )
+                    });
                     out.push_str(&format!(
-                        "<li>{}：{}。観測元：{}。確認条件：{}</li>",
+                        "<li>{}：{}{}。観測元：{}。確認条件：{}</li>",
                         escape(&item.scope),
                         item.observed
                             .map_or("観測なし", crate::trial::observed_label),
+                        fidelity,
                         escape(&item.source),
                         escape(&item.expected)
+                    ));
+                }
+                for service in &reference.services {
+                    out.push_str(&format!(
+                        "<li>サービスの再現度：{}（{}）。出所：{}。{}</li>",
+                        escape(&service.name),
+                        fidelity_word(service.fidelity),
+                        origin_word(service.origin),
+                        escape(&service.detail)
                     ));
                 }
                 if let Some(source) = &reference.source {
