@@ -38,6 +38,8 @@ pub enum ObservationKind {
     BrowserHeader,
     /// 基盤が代用のS3（moto）から直接読んだオブジェクトの一覧と中身。
     ObjectStorage,
+    /// 基盤が置いた箱が受け取った要求の記録。
+    BoxReceived,
     /// 手順ごとの画面の構造（入力欄の属性、ボタン、リンク、iframe）。記録は残るが、判定条件には使えない。
     ScreenStructure,
     /// 操作中のHTTPのやり取りの全件（メソッド、パス、状態、一部のヘッダー）。本文は含まない。
@@ -83,7 +85,7 @@ pub struct KindInfo {
 }
 
 impl ObservationKind {
-    pub const ALL: [ObservationKind; 27] = [
+    pub const ALL: [ObservationKind; 28] = [
         Self::ExitCode,
         Self::Stdout,
         Self::Stderr,
@@ -101,6 +103,7 @@ impl ObservationKind {
         Self::BrowserAttribute,
         Self::BrowserHeader,
         Self::ObjectStorage,
+        Self::BoxReceived,
         Self::ScreenStructure,
         Self::HttpExchanges,
         Self::ProgramObservation,
@@ -131,6 +134,7 @@ impl ObservationKind {
             CheckMethod::BrowserAttribute => Self::BrowserAttribute,
             CheckMethod::BrowserHeader => Self::BrowserHeader,
             CheckMethod::ObjectStorage => Self::ObjectStorage,
+            CheckMethod::BoxReceived => Self::BoxReceived,
         }
     }
     pub fn support(self) -> Support {
@@ -152,6 +156,7 @@ impl ObservationKind {
             | Self::BrowserAttribute
             | Self::BrowserHeader
             | Self::ObjectStorage
+            | Self::BoxReceived
             | Self::ProgramObservation
             | Self::ReportedObservation => Support::Judged,
             Self::TrafficSummary | Self::ScreenStructure | Self::HttpExchanges => {
@@ -183,6 +188,7 @@ impl ObservationKind {
             Self::BrowserAttribute => "試験用ブラウザで読み出した画面の要素の属性",
             Self::BrowserHeader => "試験操作中にブラウザが受け取ったHTTP応答のヘッダー",
             Self::ObjectStorage => "代用のS3に保存されたオブジェクト",
+            Self::BoxReceived => "箱が受け取った要求",
             Self::ScreenStructure => "手順ごとの画面の構造（入力欄の属性・ボタン・リンク・iframe）",
             Self::HttpExchanges => {
                 "操作中のHTTPのやり取りの全件（メソッド・パス・状態・一部のヘッダー）"
@@ -204,6 +210,9 @@ impl ObservationKind {
             }
             (Self::ObjectStorage, _) => {
                 "代用（moto）での保存の観測であり、本物のS3・保存データの暗号化・IAMは確かめていない"
+            }
+            (Self::BoxReceived, _) => {
+                "箱（依存先の代わり）が受け取った要求の記録で、箱の応答は宣言した応答であり、本物の依存先の応答ではない。本物の依存先が要求を受け付けるかは確かめていない"
             }
             (_, support) => Self::support_note(support),
         }

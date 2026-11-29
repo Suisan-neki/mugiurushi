@@ -99,6 +99,12 @@ pub fn run(args: &[String]) -> io::Result<()> {
                 .map_err(|_| invalid("中継の設定がありません"))?;
             mugiurushi::relay::serve(serde_json::from_str(&config).map_err(io::Error::other)?)?
         }
+        // 試験用のネットワークの中で、依存先の代わりに HTTP の要求を受ける箱として動く。設定は環境変数で受け取る。
+        "box" if args.len() == 1 => {
+            let config = std::env::var(mugiurushi::box_server::CONFIG_VARIABLE)
+                .map_err(|_| invalid("箱の設定がありません"))?;
+            mugiurushi::box_server::serve(serde_json::from_str(&config).map_err(io::Error::other)?)?
+        }
         "environment" => environment::run(&args[1..])?,
         "api" if args.len() >= 2 => {
             let opts = options(
