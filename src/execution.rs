@@ -275,6 +275,27 @@ pub fn validate_recipe(recipe: &Recipe) -> io::Result<()> {
                 }
             }
         }
+        if let Some(trial) = &recipe.trial {
+            for check in trial
+                .checks
+                .iter()
+                .filter(|c| c.method == crate::trial::CheckMethod::BoxReceived)
+            {
+                if containers.boxes.is_empty() {
+                    return Err(invalid(
+                        "箱の判定条件には、コンテナの設定の boxes（箱の宣言）が必要です",
+                    ));
+                }
+                if let Some(target) = &check.target
+                    && !containers.boxes.iter().any(|b| &b.name == target)
+                {
+                    return Err(invalid(format!(
+                        "判定条件 {} の target {target} は、宣言した箱の名前にありません",
+                        check.id
+                    )));
+                }
+            }
+        }
         for service in &containers.services {
             if service.web_build.as_ref().is_some_and(|b| {
                 b.source.repository != recipe.source.repository
@@ -1433,19 +1454,20 @@ pub fn execute_with_dependencies(
         }
         _ => vec![],
     };
-    // 操作した試行だけ、基盤が代用のS3を読む。操作していなければ空のままにし、判定は未観測になる。
+    // 操作した試行だけ、基盤が代用のS3と箱の記録を読む。操作していなければ空のままにし、判定は未観測になる。
     // 記録を残すために、コンテナを止める `snapshot` より前に読む。
+    let operated = proceed
+        && (recipe.http.is_some()
+            || operate.is_some()
+            || browser_report
+                .as_ref()
+                .is_some_and(|r| r.prepared && r.steps.iter().any(|s| s.phase == "action")));
     let object_storage = match session.as_ref() {
-        Some(session)
-            if proceed
-                && (recipe.http.is_some()
-                    || operate.is_some()
-                    || browser_report.as_ref().is_some_and(|r| {
-                        r.prepared && r.steps.iter().any(|s| s.phase == "action")
-                    })) =>
-        {
-            session.read_object_storage()
-        }
+        Some(session) if operated => session.read_object_storage(),
+        _ => vec![],
+    };
+    let received_boxes = match session.as_ref() {
+        Some(session) if operated => session.read_boxes(),
         _ => vec![],
     };
     let database_query = session.as_ref().and_then(|s| s.query_database());
@@ -1481,6 +1503,7 @@ pub fn execute_with_dependencies(
         phase.database_reads_before = database_reads_before;
         phase.http_reads = http_reads;
         phase.object_storage = object_storage;
+        phase.boxes = received_boxes;
         if !tracked.is_empty() {
             phase.value_trace = Some(crate::tracking::trace(
                 &tracked,
