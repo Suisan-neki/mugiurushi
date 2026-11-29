@@ -80,7 +80,12 @@ pub fn services(
                 Origin::Declared,
                 "レシピで箱と指定した。基盤が置いた箱ではない",
             ),
-            Some(Fidelity::Unspecified) | None => (
+            Some(Fidelity::Unspecified) => (
+                Fidelity::Unspecified,
+                Origin::Declared,
+                "レシピで再現度を指定なしとした。本物とは断定しない",
+            ),
+            None => (
                 Fidelity::Unspecified,
                 Origin::Unspecified,
                 "再現度の指定なし。レシピの対象をそのまま動かした",
@@ -251,6 +256,13 @@ fn join_names<'a>(it: impl Iterator<Item = &'a ServiceFidelity>) -> String {
     it.map(|s| s.name.as_str()).collect::<Vec<_>>().join("、")
 }
 
+fn join_refs(list: &[&ServiceFidelity]) -> String {
+    list.iter()
+        .map(|s| s.name.as_str())
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
 fn substitute_text(list: &[&ServiceFidelity]) -> String {
     let names = list
         .iter()
@@ -288,20 +300,62 @@ pub fn label(
             "観測に使ったサービス（{}）は、レシピで本物と指定したもの",
             join_names(observed.iter())
         ),
-        Summary::Unspecified => format!(
-            "観測に使ったサービス（{}）の再現度は指定されていない",
-            join_names(observed.iter())
-        ),
-        Summary::Substitute => format!(
-            "この判定は、{}での結果",
-            substitute_text(&of(Fidelity::Substitute))
-        ),
-        Summary::Box => format!("この判定は、{}結果", box_text(&of(Fidelity::Box))),
-        Summary::Mixed => format!(
-            "この判定は、{}での結果であり、{}結果でもある",
-            substitute_text(&of(Fidelity::Substitute)),
-            box_text(&of(Fidelity::Box))
-        ),
+        Summary::Unspecified => {
+            let real = of(Fidelity::Real);
+            let un = of(Fidelity::Unspecified);
+            if real.is_empty() {
+                format!(
+                    "観測に使ったサービス（{}）の再現度は指定されていない",
+                    join_refs(&un)
+                )
+            } else {
+                format!(
+                    "本物と指定したサービス（{}）と、再現度の指定のないサービス（{}）を観測に使った",
+                    join_refs(&real),
+                    join_refs(&un)
+                )
+            }
+        }
+        Summary::Substitute | Summary::Box | Summary::Mixed => {
+            let placed = |f: Fidelity| -> Vec<&ServiceFidelity> {
+                of(f)
+                    .into_iter()
+                    .filter(|s| s.origin == Origin::Platform)
+                    .collect()
+            };
+            let declared: Vec<&ServiceFidelity> = observed
+                .iter()
+                .filter(|s| is_stand_in(s) && s.origin != Origin::Platform)
+                .collect();
+            let (ps, pb) = (placed(Fidelity::Substitute), placed(Fidelity::Box));
+            let mut parts = Vec::new();
+            match (ps.is_empty(), pb.is_empty()) {
+                (false, false) => parts.push(format!(
+                    "この判定は、{}での結果であり、{}結果でもある",
+                    substitute_text(&ps),
+                    box_text(&pb)
+                )),
+                (false, true) => {
+                    parts.push(format!("この判定は、{}での結果", substitute_text(&ps)))
+                }
+                (true, false) => parts.push(format!("この判定は、{}結果", box_text(&pb))),
+                (true, true) => {}
+            }
+            if !declared.is_empty() {
+                let has_sub = declared.iter().any(|s| s.fidelity == Fidelity::Substitute);
+                let has_box = declared.iter().any(|s| s.fidelity == Fidelity::Box);
+                let what = match (has_sub, has_box) {
+                    (true, true) => "代用・箱",
+                    (true, false) => "代用",
+                    _ => "箱",
+                };
+                parts.push(format!(
+                    "{}はレシピで{what}と宣言したサービス。基盤が置いたものではない",
+                    join_refs(&declared)
+                ));
+            }
+            parts.join("。")
+        }
         Summary::ThroughConfiguration => {
             let seen = if observed.is_empty() {
                 "観測に使ったコンテナのサービスはないが".to_string()
@@ -575,7 +629,15 @@ mod tests {
             &[],
         );
         let m = for_check(&check("browser_text", None), &mixed, &[]).label;
-        assert!(m.contains("代用した構成") && m.contains("箱"), "{m}");
+        assert_eq!(
+            m,
+            "a、bはレシピで代用・箱と宣言したサービス。基盤が置いたものではない"
+        );
+        let both = for_check(&check("browser_text", None), &mixed2(), &[]).label;
+        assert_eq!(
+            both,
+            "本物と指定したサービス（web）と、再現度の指定のないサービス（web2）を観測に使った"
+        );
     }
 
     #[test]
@@ -599,5 +661,70 @@ mod tests {
         )
         .unwrap();
         assert!(old.aliases.is_empty());
+    }
+
+    fn mixed2() -> Vec<ServiceFidelity> {
+        services(
+            &[
+                decl("web", ServiceRole::App, Some(Fidelity::Real)),
+                decl("web2", ServiceRole::App, None),
+            ],
+            &[],
+            &[],
+        )
+    }
+
+    #[test]
+    fn explicit_unspecified_is_declared() {
+        let s = services(
+            &[
+                decl("a", ServiceRole::App, Some(Fidelity::Unspecified)),
+                decl("b", ServiceRole::App, None),
+            ],
+            &[],
+            &[],
+        );
+        assert_eq!(
+            (s[0].fidelity, s[0].origin),
+            (Fidelity::Unspecified, Origin::Declared)
+        );
+        assert_eq!(
+            (s[1].fidelity, s[1].origin),
+            (Fidelity::Unspecified, Origin::Unspecified)
+        );
+        assert_ne!(s[0].detail, s[1].detail);
+    }
+
+    #[test]
+    fn unspecified_with_stand_in_in_configuration() {
+        let subs = [sub("s3mock", "photos")];
+        let s = services(&[decl("db", ServiceRole::Database, None)], &subs, &[]);
+        let r = for_check(&check("database_query", None), &s, &subs);
+        assert_eq!(r.summary, Summary::ThroughConfiguration);
+        assert_eq!(r.observed.len(), 1);
+    }
+
+    #[test]
+    fn declared_stand_in_label_differs_from_platform() {
+        let d = services(
+            &[decl("x", ServiceRole::App, Some(Fidelity::Substitute))],
+            &[],
+            &[],
+        );
+        let l = for_check(&check("browser_text", None), &d, &[]).label;
+        assert_eq!(
+            l,
+            "xはレシピで代用と宣言したサービス。基盤が置いたものではない"
+        );
+        let d = services(
+            &[decl("y", ServiceRole::App, Some(Fidelity::Box))],
+            &[],
+            &[],
+        );
+        let l = for_check(&check("browser_text", None), &d, &[]).label;
+        assert_eq!(
+            l,
+            "yはレシピで箱と宣言したサービス。基盤が置いたものではない"
+        );
     }
 }
