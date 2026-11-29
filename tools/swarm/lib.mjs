@@ -2,8 +2,11 @@
 // ここの関数は、同じ入力に同じ結果を返す。git やファイルの読み書きは呼び出し側が行う。
 import path from 'node:path';
 
-/** 実行とタスクのID。作業ツリーのディレクトリ名とブランチ名に使うので、英小文字・数字・ハイフンに限る。 */
-export const ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
+/**
+ * 実行とタスクのID。作業ツリーのディレクトリ名とブランチ名に使うので、英小文字・数字・ハイフンに限る。
+ * 作業ツリーの名前は `<run>--<task>` で、`--` を区切りに使うので、ハイフンを続けて書くことと、先頭・末尾のハイフンは受け付けない。
+ */
+export const ID = /^(?=.{1,48}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** 作業ツリーのディレクトリ名は `<run>--<task>`。 */
 export const worktreeName = (run, task) => `${run}--${task}`;
 export const branchName = (run, task) => `swarm/${run}/${task}`;
@@ -65,14 +68,14 @@ export function topoOrder(tasks) {
 export function validatePlan(plan) {
   const errors = [];
   if (!plan || typeof plan !== 'object') return ['計画がオブジェクトではない'];
-  if (!ID.test(plan.run || '')) errors.push('run は英小文字・数字・ハイフン（48字まで）');
+  if (!ID.test(plan.run || '')) errors.push('run は英小文字・数字・ハイフン（48字まで、ハイフンを続けない）');
   if (typeof plan.goal !== 'string' || !plan.goal.trim()) errors.push('goal（何を作るか）が空');
   if (!Array.isArray(plan.tasks) || plan.tasks.length === 0) return [...errors, 'tasks が空'];
   if (plan.tasks.length > 8) errors.push('タスクは8件まで（並列の数と費用を抑えるため）');
   const ids = new Set();
   for (const [i, t] of plan.tasks.entries()) {
     const at = `tasks[${i}]${t?.id ? `（${t.id}）` : ''}`;
-    if (!ID.test(t?.id || '')) { errors.push(`${at}: id は英小文字・数字・ハイフン`); continue; }
+    if (!ID.test(t?.id || '')) { errors.push(`${at}: id は英小文字・数字・ハイフン（ハイフンを続けない）`); continue; }
     if (ids.has(t.id)) errors.push(`${at}: id が重複`);
     ids.add(t.id);
     if (typeof t.title !== 'string' || !t.title.trim()) errors.push(`${at}: title が空`);
@@ -97,6 +100,25 @@ export function validatePlan(plan) {
     if (r.cycle) errors.push(`depends_on が循環している（${r.cycle} を含む）`);
   }
   return errors;
+}
+
+/** タスクが依存するタスクのID（依存先の依存先も含む）。 */
+export function transitiveDeps(plan, id) {
+  const byId = new Map(plan.tasks.map(t => [t.id, t]));
+  const seen = new Set();
+  const visit = x => { for (const d of byId.get(x)?.depends_on || []) if (!seen.has(d)) { seen.add(d); visit(d); } };
+  visit(id);
+  return [...seen];
+}
+
+/**
+ * 変更されたファイルを、タスク自身の変更と、依存先から取り込んだ変更に分ける。
+ * 依存先から取り込んだ変更とは、検証済みの依存先の担当の中にあり、内容が依存先の検証した版と同じファイルである。
+ * blob(rev, file) はその版のファイルの内容の識別子（なければ null）を返す関数。
+ */
+export function splitInherited(changed, head, deps, blob) {
+  const inherited = changed.filter(f => deps.some(d => inScope(f, d.owns) && blob(head, f) === blob(d.head, f)));
+  return { own: changed.filter(f => !inherited.includes(f)), inherited };
 }
 
 /** 変更されたファイルのうち、担当の外のもの。 */

@@ -40,6 +40,10 @@ test('計画の検査：重なり・存在しない依存・循環・空の試�
   assert.ok(lib.validatePlan(plan([task('a', ['x'], { checks: [] })])).some(e => e.includes('checks')));
   assert.ok(lib.validatePlan(plan([task('A', ['x'])])).some(e => e.includes('id')));
   assert.ok(lib.validatePlan({ ...plan([task('a', ['x'])]), run: '../escape' }).some(e => e.includes('run')));
+  // 作業ツリーの名前は <run>--<task> なので、ハイフンを続けた ID と、先頭・末尾のハイフンは受け付けない。
+  assert.ok(lib.validatePlan({ ...plan([task('a', ['x'])]), run: 'demo--x' }).some(e => e.includes('run')));
+  for (const bad of ['a--b', '-a', 'a-']) assert.ok(lib.validatePlan(plan([task(bad, ['x'])])).some(e => e.includes('id')), bad);
+  assert.deepEqual(lib.validatePlan({ ...plan([task('a-b', ['x'])]), run: 'demo-x' }), []);
 });
 
 test('依存の順は、依存先を先に置き、それ以外は書かれた順を保つ', () => {
@@ -106,6 +110,7 @@ function fixtureRepo() {
   fs.writeFileSync(path.join(dir, '.gitignore'), '/.swarm/\n');
   fs.mkdirSync(path.join(dir, 'src'));
   fs.writeFileSync(path.join(dir, 'src/base.txt'), 'base\n');
+  fs.writeFileSync(path.join(dir, 'src/outside.txt'), 'どのタスクの担当でもないファイル\n');
   run('add', '-A');
   run('commit', '-q', '-m', 'base');
   const cli = (...a) => spawnSync('node', [path.join(dir, 'tools/swarm/swarm.mjs'), ...a], { cwd: dir, encoding: 'utf8' });
@@ -211,4 +216,69 @@ test('フックの実行ファイルは、止めるときに終了コード2と�
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+const writePlan = (dir, body) => { const f = path.join(dir, '..', `${path.basename(dir)}-plan.json`); fs.writeFileSync(f, JSON.stringify(body)); return f; };
+const cleanup = dir => { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(path.join(dir, '..', `${path.basename(dir)}-plan.json`), { force: true }); };
+const gitIn = (wt, ...a) => execFileSync('git', ['-C', wt, '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
+
+test('CLI：担当の外のファイルを担当の中へ名前を変えて移すと、移動元の削除が担当の外として止まる', () => {
+  const { dir, cli } = fixtureRepo();
+  try {
+    assert.equal(cli('prepare', writePlan(dir, { run: 'mv', goal: '架空', tasks: [task('a', ['src/a.txt'], { checks: ['test -f src/a.txt'] })] })).status, 0);
+    const wt = path.join(dir, '.swarm/worktrees/mv--a');
+    gitIn(wt, 'mv', 'src/outside.txt', 'src/a.txt');
+    gitIn(wt, 'commit', '-q', '-m', 'move');
+    const r = cli('verify', 'mv', 'a');
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stdout, /担当の外の変更: src\/outside\.txt/);
+  } finally { cleanup(dir); }
+});
+
+test('CLI：verify を通った依存先から取り込んだ変更は、依存元の担当の外として数えず、取り込んだ後に変えると止める', () => {
+  const { dir, cli, commitIn } = fixtureRepo();
+  try {
+    assert.equal(cli('prepare', writePlan(dir, { run: 'dep', goal: '架空', tasks: [
+      task('a', ['src/a.txt'], { checks: ['test -f src/a.txt'] }),
+      task('b', ['src/b.txt'], { depends_on: ['a'], checks: ['test -f src/a.txt && test -f src/b.txt'] }),
+    ] })).status, 0);
+    const wt = id => path.join(dir, '.swarm/worktrees', `dep--${id}`);
+    commitIn(wt('a'), 'src/a.txt', 'a\n');
+    // 依存先を verify する前に取り込むと、依存先の変更は依存元の担当の外になる。
+    gitIn(wt('b'), 'merge', '-q', '--no-edit', 'swarm/dep/a');
+    commitIn(wt('b'), 'src/b.txt', 'b\n');
+    let r = cli('verify', 'dep', 'b');
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /担当の外の変更: src\/a\.txt.*依存先を先に verify する/);
+    assert.equal(cli('verify', 'dep', 'a').status, 0);
+    r = cli('verify', 'dep', 'b');
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const result = JSON.parse(fs.readFileSync(path.join(dir, '.swarm/runs/dep/results/b.verify.json'), 'utf8'));
+    assert.deepEqual([result.changed, result.inherited], [['src/b.txt'], ['src/a.txt']]);
+    // 取り込んだ依存先のファイルを、依存元が書き換えると、担当の外の変更になる。
+    commitIn(wt('b'), 'src/a.txt', 'a を b が書き換えた\n');
+    r = cli('verify', 'dep', 'b');
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /担当の外の変更: src\/a\.txt/);
+  } finally { cleanup(dir); }
+});
+
+test('CLI：統合の試験が通らなかった後に、同じ run で統合をやり直せる', () => {
+  const { dir, cli, commitIn } = fixtureRepo();
+  try {
+    const configFile = path.join(dir, '.claude/swarm/config.json');
+    const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    fs.writeFileSync(configFile, JSON.stringify({ ...config, integrate_checks: ['test -f src/never.txt'] }));
+    // prepare は、コミットしていない変更があると基準の版を決めずに止まるので、設定の変更をコミットしておく。
+    gitIn(dir, 'commit', '-q', '-am', '統合の試験を通らないものにする');
+    assert.equal(cli('prepare', writePlan(dir, { run: 're', goal: '架空', tasks: [task('a', ['src/a.txt'], { checks: ['test -f src/a.txt'] })] })).status, 0);
+    commitIn(path.join(dir, '.swarm/worktrees/re--a'), 'src/a.txt', 'a\n');
+    assert.equal(cli('verify', 're', 'a').status, 0);
+    let r = cli('integrate', 're');
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /全体の試験が通らない/);
+    fs.writeFileSync(configFile, JSON.stringify({ ...config, integrate_checks: ['test -f src/a.txt'] }));
+    r = cli('integrate', 're');
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  } finally { cleanup(dir); }
 });

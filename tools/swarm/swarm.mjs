@@ -64,6 +64,26 @@ function runChecks(commands, cwd, repeat) {
   return results;
 }
 
+/** ある版のファイルの内容の識別子。ファイルがなければ null。 */
+function blob(rev, file) {
+  const r = spawnSync('git', ['-C', root, 'rev-parse', '-q', '--verify', `${rev}:${file}`], { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+/**
+ * タスクの変更を、自身の変更と依存先から取り込んだ変更に分ける。名前の変更は、元のファイルの削除と新しいファイルの追加として数える
+ * （移動元が担当の外なら、担当の外を消したことになるため）。依存先は、verify を通った版だけを使う。
+ */
+function changesOf(plan, id, head) {
+  const changed = git(['diff', '--name-only', '--no-renames', `${plan.base}...${head}`]).split('\n').filter(Boolean);
+  const deps = lib.transitiveDeps(plan, id).flatMap(d => {
+    const p = path.join(runDir(plan.run), 'results', `${d}.verify.json`);
+    const v = fs.existsSync(p) ? readJson(p) : null;
+    return v?.ok ? [{ id: d, head: v.head, owns: taskOf(plan, d).owns }] : [];
+  });
+  return { ...lib.splitInherited(changed, head, deps, blob), deps };
+}
+
 /** ある版の src/ の Rust のファイルを読む。 */
 function rustFilesAt(rev) {
   const list = git(['ls-tree', '-r', '--name-only', rev, '--', 'src']).split('\n').filter(p => p.endsWith('.rs'));
@@ -96,13 +116,16 @@ if (cmd === 'check-plan') {
   if (dirty) report.problems.push(`コミットしていない変更がある:\n${dirty}`);
   const head = git(['rev-parse', 'HEAD'], wt);
   report.head = head;
-  const changed = git(['diff', '--name-only', `${plan.base}...${head}`]).split('\n').filter(Boolean);
+  const { own: changed, inherited, deps } = changesOf(plan, id, head);
   report.changed = changed;
-  if (changed.length === 0) report.problems.push('基準の版から変更がない');
+  report.inherited = inherited;
+  if (changed.length === 0) report.problems.push('基準の版から、このタスク自身の変更がない');
   const outside = lib.outOfScope(changed, t.owns);
-  if (outside.length) report.problems.push(`担当の外の変更: ${outside.join('、')}`);
+  if (outside.length) report.problems.push(`担当の外の変更: ${outside.join('、')}（依存先から取り込んだ変更なら、依存先を先に verify する）`);
   if (changed.some(f => f.startsWith('src/') && f.endsWith('.rs'))) {
-    const newEdges = lib.undeclaredNewEdges(lib.rustEdges(rustFilesAt(plan.base)), lib.rustEdges(rustFilesAt(head)), t.allowed_new_dependencies);
+    // 依存先が持ち込んだ依存は、依存先の verify で確かめている。基準の版と依存先の版にある依存を、既にあるものとして扱う。
+    const known = new Set([plan.base, ...deps.map(d => d.head)].flatMap(rev => [...lib.rustEdges(rustFilesAt(rev))]));
+    const newEdges = lib.undeclaredNewEdges(known, lib.rustEdges(rustFilesAt(head)), t.allowed_new_dependencies);
     report.new_dependencies = newEdges;
     if (newEdges.length) report.problems.push(`計画で宣言していないモジュール間の依存: ${newEdges.join('、')}`);
   }
@@ -127,11 +150,12 @@ if (cmd === 'check-plan') {
   const t = taskOf(plan, id);
   const cfg = config().review;
   const head = git(['rev-parse', 'HEAD'], worktree(run, id));
-  const files = git(['diff', '--name-only', `${plan.base}...${head}`]).split('\n').filter(Boolean);
+  // 依存先から取り込んだ変更は、依存先のレビューで見ているので送らない。
+  const files = changesOf(plan, id, head).own;
   const sent = files.filter(f => !lib.isSecretPath(f));
   const skipped = files.filter(f => lib.isSecretPath(f));
   if (sent.length === 0) fail('レビューに送る変更がない');
-  const diff = git(['diff', `${plan.base}...${head}`, '--', ...sent]);
+  const diff = git(['diff', '--no-renames', `${plan.base}...${head}`, '--', ...sent]);
   const { request, truncated } = lib.buildReviewRequest(t, diff, { model: cfg.model, maxBytes: cfg.max_diff_bytes });
   // 鍵は環境変数から読む。この会話の環境では、プロキシが api.openai.com への要求に資格情報を入れるので、ダミーでよい。
   const key = process.env.OPENAI_API_KEY || 'proxy-injected';
@@ -155,6 +179,10 @@ if (cmd === 'check-plan') {
   }
   const wt = path.join(swarmDir, 'worktrees', `${run}--_integration`);
   const branch = `swarm/${run}/integration`;
+  // 統合のブランチと作業ツリーは、タスクのブランチから毎回作り直せる。前の統合が残っていれば消してから作る。
+  if (fs.existsSync(wt)) spawnSync('git', ['-C', root, 'worktree', 'remove', '--force', wt]);
+  spawnSync('git', ['-C', root, 'worktree', 'prune']);
+  spawnSync('git', ['-C', root, 'branch', '-D', branch], { stdio: 'ignore' });
   git(['worktree', 'add', '-q', '-b', branch, wt, plan.base]);
   const report = { at: new Date().toISOString(), branch, order, merged: [], problems: [] };
   for (const id of order) {
