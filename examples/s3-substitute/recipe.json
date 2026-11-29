@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "check_id": "s3-substitute",
+  "source": {
+    "repository": "Suisan-neki/mugiurushi",
+    "commit": "084e3c99d0c7fc0f975b80a949c5061f3c163589",
+    "path": "examples/s3-substitute/app.py",
+    "line": 1,
+    "end_line": 67
+  },
+  "runtime": "http",
+  "entrypoint": "/notes",
+  "args": [],
+  "input": {},
+  "criterion": {
+    "assertion": "eel.trial",
+    "subject": "s3-substitute"
+  },
+  "timeout_ms": 90000,
+  "trial": {
+    "schema_version": 1,
+    "fault": "normal",
+    "storage": null,
+    "readback": null,
+    "checks": [
+      {
+        "id": "note-body",
+        "scope": "保存したメモの中身",
+        "method": "object_storage",
+        "target": "uploads",
+        "expect": "contains",
+        "text": "eel-s3-sample-note"
+      },
+      {
+        "id": "note-count",
+        "scope": "保存したオブジェクトの件数",
+        "method": "object_storage",
+        "target": "uploads",
+        "expect": "nonzero"
+      },
+      {
+        "id": "note-encryption",
+        "scope": "保存の要求で指定された暗号化",
+        "method": "object_storage",
+        "target": "uploads",
+        "expect": "equal",
+        "text": "AES256"
+      }
+    ]
+  },
+  "containers": {
+    "services": [
+      {
+        "name": "notes",
+        "image": "motoserver/moto@sha256:344e076f31ad1f5ff1ec4492f741e7d42911d1c7a1ef9b1590f56c340b968513",
+        "role": "app",
+        "expose": 8080,
+        "command": [
+          "python3",
+          "/app/app.py"
+        ],
+        "files": [
+          {
+            "from": "examples/s3-substitute/app.py",
+            "to": "/app/app.py"
+          }
+        ],
+        "ready": {
+          "http": {
+            "path": "/health",
+            "tls": false
+          }
+        },
+        "ready_timeout_ms": 60000
+      }
+    ],
+    "substitutes": [
+      {
+        "kind": "s3",
+        "service": "s3",
+        "buckets": [
+          "uploads"
+        ]
+      }
+    ]
+  },
+  "http": {
+    "service": "notes",
+    "method": "POST",
+    "path": "/notes",
+    "body_file": "examples/s3-substitute/note.txt",
+    "content_type": "text/plain"
+  }
+}
