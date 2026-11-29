@@ -579,10 +579,14 @@ pub fn evaluate(
             notes.push(format!("箱 {} の要求の本文は切り詰められている", r.name));
         }
     }
-    let base = format!(
-        "箱（{names}）が受け取った要求{}件（宣言した応答{declared}件、既定の応答{default}件）を、方法・パス・問い合わせ・伏せた後のヘッダー・本文で照合した。伏せたヘッダー{masked}件の値は照合していない",
+    let mut base = format!(
+        "箱（{names}）が受け取った要求{}件（宣言した応答{declared}件、既定の応答{default}件）を、方法・パス・問い合わせ・伏せた後のヘッダー・本文で照合した",
         all.len()
     );
+    // 伏せたヘッダーが無いときに「0件の値は照合していない」と書くと、照合していないものがあるように読めるので書かない。
+    if masked > 0 {
+        base.push_str(&format!("。伏せたヘッダー{masked}件の値は照合していない"));
+    }
     let tail = if notes.is_empty() {
         String::new()
     } else {
@@ -957,7 +961,9 @@ mod tests {
         )];
         let (o, d) = evaluate(&check(Expectation::Contains, None), Some(&r), "架空太郎");
         assert_eq!(o, Observed::Pass);
-        assert!(d.contains("2件") && d.contains("既定の応答1件") && d.contains("伏せたヘッダー"));
+        assert!(d.contains("2件") && d.contains("既定の応答1件"));
+        // 伏せたヘッダーが無い要求では、照合していない値の文を書かない。
+        assert!(!d.contains("伏せたヘッダー"), "{d}");
         assert_eq!(
             evaluate(&check(Expectation::Contains, None), Some(&r), "POST /v1").0,
             Observed::Pass
