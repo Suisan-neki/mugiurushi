@@ -244,7 +244,7 @@ fn phase(object_storage: serde_json::Value) -> ContainerPhase {
         "substitutes": [{
             "kind": "s3", "service": "s3", "image": MOTO_IMAGE, "buckets": ["uploads"],
             "buckets_created": true, "detail": "バケット uploads を作った",
-            "unconfirmed": ["S3は moto で代用した結果です。本物のS3での動作は確かめていません。"]
+            "unconfirmed": ["S3は moto で代用した。本物のS3での動作は確かめていない"]
         }],
         "object_storage": object_storage
     }))
