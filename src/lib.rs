@@ -17,6 +17,7 @@ pub mod database;
 pub mod environment;
 pub mod error;
 pub mod execution;
+pub mod fidelity;
 pub mod http_probe;
 pub mod investigation;
 pub mod model;
