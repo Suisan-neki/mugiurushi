@@ -445,12 +445,13 @@ pub fn parse_list(xml: &str) -> Result<ListPage, String> {
         }
         keys.push(unescape_xml(&found[0][1]));
     }
-    if let Some(count) = element("KeyCount").first() {
-        if count.trim().parse::<usize>().ok() != Some(blocks) {
-            return Err(format!(
-                "KeyCount（{count}）とContentsの数（{blocks}）が合わない応答"
-            ));
-        }
+    let key_count = element("KeyCount").into_iter().next();
+    if let Some(count) = key_count
+        && count.trim().parse::<usize>().ok() != Some(blocks)
+    {
+        return Err(format!(
+            "KeyCount（{count}）とContentsの数（{blocks}）が合わない応答"
+        ));
     }
     Ok(ListPage {
         keys,
