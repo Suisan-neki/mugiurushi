@@ -30,6 +30,7 @@
     "test:flow-plan": "node tools/flow-plan-accounting-smoke.mjs",
     "test:flow-openemr": "node tools/flow-openemr-handoff.mjs",
     "test:flow-auto": "node tools/flow-auto-smoke.mjs",
+    "test:swarm": "node --test tools/swarm/swarm-tests.mjs",
     "demo:monshin": "node tools/monshin-demo.mjs"
   },
   "devDependencies": {

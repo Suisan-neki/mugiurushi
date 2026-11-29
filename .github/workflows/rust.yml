@@ -89,6 +89,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run test:api
+      - run: npm run test:swarm
       - name: Verify the pinned yomiyasu rules and upstream checker
         run: python3 tools/check-yomiyasu.py
       - run: node --test tools/openemr-trial-plan-tests.mjs
