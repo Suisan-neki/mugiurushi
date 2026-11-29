@@ -171,30 +171,24 @@ pub fn validate(substitutes: &[Substitute], services: &[Service]) -> io::Result<
     Ok(())
 }
 
+/// 代用ごとの moto のコンテナ。
+///
+/// `Service` に省略できる項目が増えても、この関数を変えずに済むように、構造体リテラルではなく
+/// 必須の項目だけの JSON から作り、省略できる項目は serde の既定に任せる。
 pub fn services(substitutes: &[Substitute]) -> Vec<Service> {
     substitutes
         .iter()
-        .map(|sub| Service {
-            name: sub.service.clone(),
-            image: MOTO_IMAGE.to_string(),
-            role: ServiceRole::Other,
-            expose: MOTO_PORT,
-            env: BTreeMap::from([(
-                "S3_IGNORE_SUBDOMAIN_BUCKETNAME".to_string(),
-                "true".to_string(),
-            )]),
-            volumes: Vec::new(),
-            web_build: None,
-            command: Vec::new(),
-            ready: ReadyCheck::Http {
-                path: "/moto-api/".to_string(),
-                tls: false,
-            },
-            ready_timeout_ms: READY_TIMEOUT_MS,
-            engine: Default::default(),
-            start_after: Vec::new(),
-            files: Vec::new(),
-            aliases: Vec::new(),
+        .map(|sub| {
+            serde_json::from_value::<Service>(serde_json::json!({
+                "name": sub.service,
+                "image": MOTO_IMAGE,
+                "role": "other",
+                "expose": MOTO_PORT,
+                "env": { "S3_IGNORE_SUBDOMAIN_BUCKETNAME": "true" },
+                "ready": { "http": { "path": "/moto-api/", "tls": false } },
+                "ready_timeout_ms": READY_TIMEOUT_MS,
+            }))
+            .expect("固定の項目だけの JSON なので、Service として読める")
         })
         .collect()
 }
@@ -231,22 +225,15 @@ mod tests {
     use super::*;
 
     fn svc(name: &str, role: ServiceRole) -> Service {
-        Service {
-            name: name.to_string(),
-            image: format!("example/{name}@sha256:{}", "0".repeat(64)),
-            role,
-            expose: 8080,
-            env: BTreeMap::new(),
-            volumes: Vec::new(),
-            web_build: None,
-            command: Vec::new(),
-            ready: ReadyCheck::Tcp,
-            ready_timeout_ms: 1000,
-            engine: Default::default(),
-            start_after: Vec::new(),
-            files: Vec::new(),
-            aliases: Vec::new(),
-        }
+        serde_json::from_value::<Service>(serde_json::json!({
+            "name": name,
+            "image": format!("example/{name}@sha256:{}", "0".repeat(64)),
+            "role": role,
+            "expose": 8080,
+            "ready": "tcp",
+            "ready_timeout_ms": 1000,
+        }))
+        .expect("固定の項目だけの JSON なので、Service として読める")
     }
 
     fn sub(service: &str, buckets: &[&str]) -> Substitute {
@@ -269,14 +256,18 @@ mod tests {
         let s: Substitute =
             serde_json::from_str(r#"{"kind":"s3","service":"s3","buckets":["uploads"]}"#).unwrap();
         assert_eq!(s, sub("s3", &["uploads"]));
-        assert!(serde_json::from_str::<Substitute>(
-            r#"{"kind":"s3","service":"s3","buckets":["uploads"],"x":1}"#
-        )
-        .is_err());
-        assert!(serde_json::from_str::<Substitute>(
-            r#"{"kind":"gcs","service":"s3","buckets":["uploads"]}"#
-        )
-        .is_err());
+        assert!(
+            serde_json::from_str::<Substitute>(
+                r#"{"kind":"s3","service":"s3","buckets":["uploads"],"x":1}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<Substitute>(
+                r#"{"kind":"gcs","service":"s3","buckets":["uploads"]}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]
