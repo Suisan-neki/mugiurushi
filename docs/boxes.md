@@ -86,13 +86,13 @@ HTTP操作の本文（`body_file`）には `{{test_value}}` の置き換えが�
 Issue #257 の本文による。
 
 - スタブ（[Fowler](https://martinfowler.com/articles/mocksArentStubs.html)）は、試験のコードの中で部品を置き換える。箱は、アプリのコードを変えずに、試験用ネットワークの上で依存先の名前で受ける。[Hoverflyの解説（O'Reilly）](https://www.oreilly.com/content/modern-http-service-virtualization-with-hoverfly/)も、サービス仮想化をアプリの外に置くものとして、モックと区別している。
-- サービス仮想化の道具（[WireMock](https://wiremock.org/docs/solutions/service-virtualization/)、Hoverfly、Keploy）は、本物との通信を一度記録して再生する。箱は、本物に一度もつなげない依存先を対象にし、応答は宣言で決める。
+- サービス仮想化の道具（[WireMock](https://wiremock.org/docs/solutions/service-virtualization/)、Hoverfly、Keploy）について、WireMockの資料は「最初の仮想サービスを作る最も速い方法は本物を記録すること」と書いている（Issue #257 の本文による）。宣言で応答を決める使い方もできる。箱との違いは、本物に一度もつなげない依存先を対象にし、応答は宣言だけで決め、主な観測の対象は受け取った要求である点にある。
 - [Versteegほか](https://arxiv.org/abs/1605.06670)は、記録と再生の正確さを上げる方向を取る。箱は応答の正確さを上げることを目的にせず、主な観測の対象は受け取った要求である。
 - 消費者駆動の契約（[Robinson](https://martinfowler.com/articles/consumerDrivenContracts.html)）では、提供する側が契約を確かめる。箱の宣言した応答は、提供する側が確かめていない前提にとどまる。
 
 ## 例のアプリ
 
-[`examples/box-http/app.py`](../examples/box-http/app.py) は、標準ライブラリだけで動く架空の注文アプリである。`0.0.0.0:8080` で待ち受け、`GET /health` に200を返す。`POST /orders` の本文（JSON、64KiBまで）を読み、環境変数 `LAB_API_URL` の `/api/orders` へJSONでPOSTする（待ち時間の上限は5秒）。送るJSONは、受け取ったJSONの中身（`patient_name` を含む）をそのまま含む。これは「外部の検査会社へ患者の氏名を送ってしまう」架空の誤りである。外部の応答の状態コード、本文、Content-Type（無ければ `application/octet-stream`）を返す。外部へ送れなかったときは502と短い理由を返す。`Content-Length` が無い・不正・64KiB超、本文が短い、JSONとして読めない、または `test_code` がないときは400で、外部へ送らない。
+[`examples/box-http/app.py`](../examples/box-http/app.py) は、標準ライブラリだけで動く架空の注文アプリである。`0.0.0.0:8080` で待ち受け、`GET /health` に200を返す。`POST /orders` の本文（JSON、64KiBまで）を読み、環境変数 `LAB_API_URL` の `/api/orders` へJSONでPOSTする（待ち時間の上限は5秒）。送るJSONは、受け取ったJSONの中身（`patient_name` を含む）をそのまま含む。これは「外部の検査会社へ患者の氏名を送ってしまう」架空の誤りである。外部の応答の状態コード、本文、Content-Type（無ければ `application/octet-stream`）を返す。外部へ送れなかったとき（`LAB_API_URL` が不正な場合を含む）は502と短い理由を返す。外部へのリダイレクトは追わず、3xx はその状態コードと本文をそのまま返す。`Content-Length` が無い・不正・64KiB超、本文が短い、JSONとして読めない、または `test_code` がないときは400で、外部へ送らない。
 
 ## 実際に動かして確かめたこと
 

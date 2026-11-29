@@ -15,6 +15,16 @@ MAX_BODY = 64 * 1024
 FORWARD_TIMEOUT = 5
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """リダイレクトを追わない。3xx は HTTPError として、状態コードと本文をそのまま返させる。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
 def forward(order):
     """注文を外部の検査会社のAPIへ送る。(状態コード, 本文, Content-Type) を返す。"""
     url = os.environ["LAB_API_URL"].rstrip("/") + "/api/orders"
@@ -27,7 +37,7 @@ def forward(order):
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=FORWARD_TIMEOUT) as response:
+        with OPENER.open(request, timeout=FORWARD_TIMEOUT) as response:
             return response.status, response.read(), response.headers.get("Content-Type")
     except urllib.error.HTTPError as error:
         return error.code, error.read(), error.headers.get("Content-Type")
@@ -82,7 +92,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             status, data, content_type = forward(order)
-        except (urllib.error.URLError, OSError, KeyError) as error:
+        except (urllib.error.URLError, OSError, KeyError, ValueError) as error:
             reason = type(error).__name__
             self.reply(502, f"lab api unreachable: {reason}\n")
             return
