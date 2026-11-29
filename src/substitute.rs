@@ -8,7 +8,7 @@ use std::io;
 
 use serde::{Deserialize, Serialize};
 
-use crate::container::{ReadyCheck, Service, ServiceRole};
+use crate::container::{Service, ServiceRole};
 use crate::error::invalid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +223,7 @@ pub fn unconfirmed(substitutes: &[Substitute]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::container::ReadyCheck;
 
     fn svc(name: &str, role: ServiceRole) -> Service {
         serde_json::from_value::<Service>(serde_json::json!({
