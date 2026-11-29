@@ -1632,7 +1632,7 @@ pub fn execute_with_dependencies(
                 ),
                 None => String::new(),
             };
-            let results = crate::trial::evaluate(
+            let mut results = crate::trial::evaluate(
                 spec,
                 &test_value,
                 &crate::trial::Outputs {
@@ -1647,6 +1647,14 @@ pub fn execute_with_dependencies(
                     containers: container_phase.as_ref(),
                 },
             );
+            if let Some(phase) = container_phase.as_ref() {
+                let substitutes = recipe
+                    .containers
+                    .as_ref()
+                    .map(|c| c.substitutes.as_slice())
+                    .unwrap_or_default();
+                crate::trial::attach_fidelity(&mut results, spec, phase, substitutes);
+            }
             Some(crate::trial::TrialOutcome {
                 test_value: test_value.clone(),
                 fault: spec.fault,

@@ -228,6 +228,9 @@ pub struct CheckResult {
     pub id: String,
     pub observed: Observed,
     pub detail: String,
+    /// 観測の経路上のサービスの再現度。コンテナを使わない試行と古い記録にはない（docs/fidelity.md）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fidelity: Option<crate::fidelity::CheckFidelity>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -879,9 +882,29 @@ pub fn evaluate(spec: &TrialSpec, test_value: &str, out: &Outputs) -> Vec<CheckR
                     }
                 },
             };
-            CheckResult { id: check.id.clone(), observed, detail }
+            CheckResult { id: check.id.clone(), observed, detail, fidelity: None }
         })
         .collect()
+}
+
+/// コンテナを使った試行の判定の結果に、観測の経路上のサービスの再現度を付ける。
+/// `substitutes` はレシピの代用の宣言（どのバケットがどの代用かを決めるのに使う）。
+/// 実行の記録（`ContainerPhase`）と宣言だけで決まるので、Docker は要らない。
+pub fn attach_fidelity(
+    results: &mut [CheckResult],
+    spec: &TrialSpec,
+    containers: &crate::container::ContainerPhase,
+    substitutes: &[crate::substitute::Substitute],
+) {
+    for result in results {
+        if let Some(check) = spec.checks.iter().find(|c| c.id == result.id) {
+            result.fidelity = Some(crate::fidelity::for_check(
+                check,
+                &containers.fidelity,
+                substitutes,
+            ));
+        }
+    }
 }
 
 /// 判定条件の結果をまとめる。同じ範囲で結果が分かれた場合は判定しない。
@@ -1019,6 +1042,22 @@ pub fn assess(
         for line in crate::boxes::unconfirmed(&declared) {
             if !result.unconfirmed.contains(&line) {
                 result.unconfirmed.push(line);
+            }
+        }
+        for r in &outcome.results {
+            if let Some(f) = &r.fidelity
+                && matches!(
+                    f.summary,
+                    crate::fidelity::Summary::Substitute
+                        | crate::fidelity::Summary::Box
+                        | crate::fidelity::Summary::Mixed
+                        | crate::fidelity::Summary::ThroughConfiguration
+                )
+            {
+                let line = format!("判定条件 {}：{}", r.id, f.label);
+                if !result.unconfirmed.contains(&line) {
+                    result.unconfirmed.push(line);
+                }
             }
         }
         let note = "分かるのは保存の要求で暗号化を指定したかまでで、保存データが実際に暗号化されているかは確かめていない".to_string();
@@ -1191,6 +1230,11 @@ pub struct SummaryItem {
     pub observed: Option<Observed>,
     pub observed_label: String,
     pub detail: String,
+    /// 観測の経路上のサービスの再現度を表す文。記録に無ければ空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fidelity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fidelity_summary: Option<crate::fidelity::Summary>,
 }
 
 /// 技術者向けの詳細と非技術者向けの説明が参照する、一つの試行の要約。
@@ -1249,6 +1293,11 @@ pub fn summarize(trace: &crate::execution::ExecutionTrace, command: &[String]) -
                     .map_or("記録がない", |r| observed_label(r.observed))
                     .into(),
                 detail: result.map(|r| r.detail.clone()).unwrap_or_default(),
+                fidelity: result
+                    .and_then(|r| r.fidelity.as_ref())
+                    .map(|f| f.label.clone())
+                    .unwrap_or_default(),
+                fidelity_summary: result.and_then(|r| r.fidelity.as_ref()).map(|f| f.summary),
             }
         })
         .collect();
