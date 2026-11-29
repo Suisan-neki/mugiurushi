@@ -19,3 +19,4 @@
 /.yomiyasu/
 __pycache__/
 *.pyc
+/.swarm/

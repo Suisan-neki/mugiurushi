@@ -1,0 +1,26 @@
+{
+  "repeat": 2,
+  "env": {
+    "TZ": "UTC",
+    "LANG": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "NO_COLOR": "1",
+    "CARGO_TERM_COLOR": "never",
+    "CARGO_TARGET_DIR": "{root}/target"
+  },
+  "integrate_checks": [
+    "cargo fmt --check",
+    "cargo check --locked",
+    "cargo clippy --locked --all-targets -- -D warnings",
+    "cargo test --locked",
+    "npm run -s typecheck",
+    "npm run -s lint",
+    "node --test tools/swarm/swarm-tests.mjs"
+  ],
+  "review": {
+    "by": "codex",
+    "endpoint": "https://api.openai.com/v1/responses",
+    "model": "gpt-6.1-terra",
+    "max_diff_bytes": 120000
+  }
+}
