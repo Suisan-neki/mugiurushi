@@ -629,6 +629,20 @@ pub fn validate_spec(spec: &ContainerSpec) -> io::Result<()> {
     }
     // 箱の名前・別名は、代用を足した後のコンテナの名前・別名と重ならないようにする。
     crate::boxes::validate(&spec.boxes, &services)?;
+    // 中継のコンテナ名は `<名前>-tap`。ほかのコンテナ・代用・箱の名前と同じになると、作成に失敗する。
+    let all: std::collections::BTreeSet<&str> = services
+        .iter()
+        .map(|s| s.name.as_str())
+        .chain(spec.boxes.iter().map(|b| b.name.as_str()))
+        .collect();
+    if let Some(name) = all
+        .iter()
+        .find(|n| all.contains(format!("{n}-tap").as_str()))
+    {
+        return Err(invalid(format!(
+            "コンテナ・代用・箱の名前 {name}-tap が、{name} の前に置く中継のコンテナ名と重なります"
+        )));
+    }
     for b in &spec.boxes {
         let config = serde_json::to_string(&crate::box_server::Config {
             port: b.port,

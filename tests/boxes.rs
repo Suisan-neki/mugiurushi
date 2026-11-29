@@ -488,7 +488,18 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("0.0.0.0", 8080), H).serve_forever()
 "#;
 
+/// 基盤の実行ファイルを箱のコンテナへ入れるため、`EEL_RELAY_BINARY` が無ければ試験対象の実行ファイルを使う。
+/// 環境変数の変更は edition 2024 では unsafe で、ほかのスレッドが同時に環境を読み書きすると未定義の動作になる。
+/// Docker の試験は `--test-threads=1` で実行する前提で、Session を始める前にだけ設定する。
+fn use_test_binary() {
+    if std::env::var_os("EEL_RELAY_BINARY").is_none() {
+        // SAFETY: Docker の試験は `--test-threads=1` で1つずつ実行し、Session を始める前に設定する。
+        unsafe { std::env::set_var("EEL_RELAY_BINARY", env!("CARGO_BIN_EXE_mugiurushi")) };
+    }
+}
+
 fn docker_spec() -> ContainerSpec {
+    use_test_binary();
     let mut value = containers_json(serde_json::json!([lab_box()]));
     value["services"][0]["image"] = PYTHON_IMAGE.into();
     value["services"][0]["command"] = serde_json::json!(["python3", "-c", APP]);
@@ -683,4 +694,26 @@ fn a_box_read_without_operating_does_not_pass_not_contains() {
         observed(&not_contains, Some(&unoperated)),
         Observed::NotObserved
     );
+}
+
+#[test]
+fn a_name_must_not_equal_another_name_with_tap_appended() {
+    let check = || vec![check_json("contains", Some("x"), None)];
+    // 箱 `lab-api` と `lab-api-tap`（コンテナ）。
+    let mut containers = containers_json(serde_json::json!([lab_box()]));
+    let mut second = containers["services"][0].clone();
+    second["name"] = "lab-api-tap".into();
+    second["role"] = "other".into();
+    containers["services"].as_array_mut().unwrap().push(second);
+    let r = recipe_from(containers, check()).unwrap();
+    let error = error_of(&r);
+    assert!(error.contains("-tap"), "{error}");
+    // コンテナどうし。
+    let mut containers = containers_json(serde_json::json!([]));
+    let mut second = containers["services"][0].clone();
+    second["name"] = "app-tap".into();
+    second["role"] = "other".into();
+    containers["services"].as_array_mut().unwrap().push(second);
+    let r = recipe_from(containers, vec![]).unwrap();
+    assert!(error_of(&r).contains("-tap"));
 }
