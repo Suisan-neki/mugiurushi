@@ -92,7 +92,7 @@ Issue #257 の本文による。
 
 ## 例のアプリ
 
-[`examples/box-http/app.py`](../examples/box-http/app.py) は、標準ライブラリだけで動く架空の注文アプリである。`0.0.0.0:8080` で待ち受け、`GET /health` に200を返す。`POST /orders` の本文（JSON、64KiBまで）を読み、環境変数 `LAB_API_URL` の `/api/orders` へJSONでPOSTする（待ち時間の上限は5秒）。送るJSONは、受け取ったJSONの中身（`patient_name` を含む）をそのまま含む。これは「外部の検査会社へ患者の氏名を送ってしまう」架空の誤りである。外部の応答の状態コード、本文、Content-Type（無ければ `application/octet-stream`）を返す。外部へ送れなかったとき（`LAB_API_URL` が不正な場合を含む）は502と短い理由を返す。外部へのリダイレクトは追わず、3xx はその状態コードと本文をそのまま返す。`Content-Length` が無い・不正・64KiB超、本文が短い、JSONとして読めない、または `test_code` がないときは400で、外部へ送らない。
+[`examples/box-http/app.py`](../examples/box-http/app.py) は、標準ライブラリだけで動く架空の注文アプリである。`0.0.0.0:8080` で待ち受け、`GET /health` に200を返す。`POST /orders` の本文（JSON、64KiBまで）を読み、環境変数 `LAB_API_URL` の `/api/orders` へJSONでPOSTする（待ち時間の上限は5秒）。送るJSONは、受け取ったJSONの中身（`patient_name` を含む）をそのまま含む。これは「外部の検査会社へ患者の氏名を送ってしまう」架空の誤りである。外部の応答の状態コード、本文、Content-Type（無ければ `application/octet-stream`）を返す。本文の読み取りが時間切れになったときは、外部へ送らず、返せれば400を返して接続を閉じる。外部へ送れなかったとき・外部の応答を読み切れなかったとき（`LAB_API_URL` が不正な場合を含む）は502と短い理由を返す。外部へのリダイレクトは追わず、3xx はその状態コードと本文をそのまま返す。`Content-Length` が無い・不正・64KiB超、本文が短い、JSONとして読めない、または `test_code` がないときは400で、外部へ送らない。
 
 ## 実際に動かして確かめたこと
 

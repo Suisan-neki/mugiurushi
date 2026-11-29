@@ -5,6 +5,7 @@
 # 「外部の検査会社へ、検査の番号だけでよいのに患者の氏名まで送ってしまう」。
 # 下の forward() は、受け取ったJSON（test_code と patient_name を含む）をそのまま外部へ送る。
 # 送り先は環境変数 LAB_API_URL（例 http://lab.example.jp）で決め、コードに書かない。
+import http.client
 import json
 import os
 import urllib.error
@@ -77,7 +78,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             body = self.rfile.read(length)
         except (TimeoutError, OSError):
+            # 本文の読み取りが時間切れ。保存も転送もせず、返せれば400を返して閉じる。
             self.close_connection = True
+            try:
+                self.reply(400, "timed out reading body\n")
+            except OSError:
+                pass
             return
         if len(body) != length:
             self.reply(400, "body is shorter than Content-Length\n")
@@ -92,7 +98,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             status, data, content_type = forward(order)
-        except (urllib.error.URLError, OSError, KeyError, ValueError) as error:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, KeyError, ValueError) as error:
             reason = type(error).__name__
             self.reply(502, f"lab api unreachable: {reason}\n")
             return
