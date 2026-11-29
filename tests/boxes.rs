@@ -589,3 +589,77 @@ fn box_reports_that_nothing_was_sent_when_the_app_does_not_send() {
     assert_eq!(records[0].connections, 0);
     assert_eq!(session.cleanup().unwrap(), Vec::<String>::new());
 }
+
+#[test]
+fn a_box_that_failed_to_start_is_not_observed() {
+    let mut record = box_record("unknown", vec![], 0, 0, false);
+    record["ready"] = false.into();
+    record["log_read"] = false.into();
+    record["detail"] = "要求を受け取ったかを判断できない。箱を起動できなかった: 合成の失敗".into();
+    let failed = phase(vec![record]);
+    let not_contains = trial_spec(vec![check_json("not_contains", Some("x"), None)]);
+    let contains = trial_spec(vec![check_json("contains", Some("x"), None)]);
+    assert_eq!(
+        observed(&not_contains, Some(&failed)),
+        Observed::NotObserved
+    );
+    assert_eq!(observed(&contains, Some(&failed)), Observed::NotObserved);
+    assert!(failed.boxes[0].detail.contains("起動できなかった"));
+}
+
+#[test]
+fn unreadable_tap_log_never_means_no_connection() {
+    // 中継の記録を読めていないときは、`delivery` が NoConnection にならない。
+    assert_eq!(
+        mugiurushi::boxes::delivery(true, false, 0, 0, 0),
+        Delivery::Unknown
+    );
+    assert_eq!(
+        mugiurushi::boxes::delivery(true, true, 0, 0, 0),
+        Delivery::NoConnection
+    );
+}
+
+#[test]
+#[ignore = "Dockerと固定イメージを使うため、手動・週次の統合試験で実行"]
+fn box_reports_a_connection_failure_when_the_box_is_stopped() {
+    let spec = docker_spec();
+    let mut session = Session::start("box-stopped", &spec).unwrap();
+    assert!(session.all_ready());
+    // 箱の本体（tap ではない）を止める。
+    let name = session
+        .snapshot()
+        .leftovers
+        .into_iter()
+        .filter_map(|l| l.strip_prefix("container:").map(str::to_owned))
+        .find(|l| l.ends_with("-lab-api"))
+        .or_else(|| {
+            // leftovers の形が違う場合は docker から探す。
+            let out = std::process::Command::new("docker")
+                .args(["ps", "-q", "--filter", "label=eel.role=box"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout)
+                .split_whitespace()
+                .next()
+                .map(str::to_owned)
+        })
+        .expect("箱のコンテナが見つかる");
+    let stopped = std::process::Command::new("docker")
+        .args(["stop", "-t", "2", &name])
+        .status()
+        .unwrap();
+    assert!(stopped.success());
+    let response = post(
+        session.port_of("app").unwrap(),
+        "/relay",
+        "synthetic-order-3",
+    );
+    assert_eq!(status_of(&response), Some("502"), "{response}");
+    let records = session.read_boxes();
+    let record = &records[0];
+    assert_eq!(record.delivery, Delivery::ConnectionFailed, "{record:?}");
+    assert!(record.failed_connections >= 1, "{record:?}");
+    assert!(record.log_read, "{record:?}");
+    assert_eq!(session.cleanup().unwrap(), Vec::<String>::new());
+}

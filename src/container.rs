@@ -1779,6 +1779,11 @@ impl Session {
 
     /// 箱ごとに、箱が受け取った要求と、箱の前の中継が数えた対象からの接続を読む。操作した試行の後、
     /// `snapshot` の前に呼ぶ。読めなかったものは、読めなかったと記録し、「受け取らなかった」とは扱わない。
+    /// 準備できていない箱がある（起動に失敗した）。操作しない試行でも、この場合は箱の記録を残す。
+    pub fn boxes_not_ready(&self) -> bool {
+        self.boxes.iter().any(|b| !b.ready)
+    }
+
     pub fn read_boxes(&self) -> Vec<crate::boxes::BoxRecord> {
         if self.boxes.is_empty() {
             return vec![];
@@ -2044,7 +2049,9 @@ impl Session {
             let errors = String::from_utf8_lossy(&output.stderr);
             if text.len() > MAX_TRAFFIC_LOG || errors.len() > MAX_TRAFFIC_LOG {
                 truncated = true;
-                partial.push(target.to_owned());
+                if !partial.iter().any(|n| n == target) {
+                    partial.push(target.to_owned());
+                }
             }
             let text: String = text.chars().take(MAX_TRAFFIC_LOG).collect();
             let errors: String = errors.chars().take(MAX_TRAFFIC_LOG).collect();
@@ -2062,7 +2069,12 @@ impl Session {
                         };
                         record_connection(&mut rows, &from, target, &entry);
                     }
-                    Err(_) => unparsed += 1,
+                    Err(_) => {
+                        unparsed += 1;
+                        if !partial.iter().any(|n| n == target) {
+                            partial.push(target.to_owned());
+                        }
+                    }
                 }
             }
             for (id, client) in started_connections(&errors) {

@@ -1467,7 +1467,8 @@ pub fn execute_with_dependencies(
         _ => vec![],
     };
     let received_boxes = match session.as_ref() {
-        Some(session) if operated => session.read_boxes(),
+        // 箱の起動に失敗した試行は、操作していなくても、失敗の理由を箱の記録に残す。判定は未観測のまま。
+        Some(session) if operated || session.boxes_not_ready() => session.read_boxes(),
         _ => vec![],
     };
     let database_query = session.as_ref().and_then(|s| s.query_database());
