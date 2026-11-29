@@ -11,7 +11,6 @@
 //!
 //! `Reference` は `repository_map` のものを使わず、ここに置く。あちらは項目と `new` が
 //! そのモジュールの中でだけ見える。形は同じ（`path`、`line`）。
-#![cfg_attr(not(test), allow(dead_code))]
 use super::{
     analysis::{line_at, mask},
     snapshot::{self, Snapshot},

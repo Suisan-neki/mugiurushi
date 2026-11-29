@@ -1,6 +1,6 @@
 # 外部依存の代用と箱の提案（Issue #259、親 #255）
 
-読み取ったコードから、外部依存（S3、DynamoDB、Cognito、HTTP）ごとに、レシピへ入れる候補を下書きとして返す。提案は下書きで、人が了承するまでレシピに入れない。画面はまだなく、読取のAPIだけで返す（本人の判断、2026-11-29）。実装は `src/reader/stand_ins.rs` の `propose`。
+読み取ったコードから、外部依存（S3、DynamoDB、Cognito、HTTP）ごとに、レシピへ入れる候補を下書きとして返す。提案は下書きで、人が了承するまでレシピに入れない。画面はまだなく、読取のAPIだけで返す（利用者の判断、2026-11-29）。実装は `src/reader/stand_ins.rs` の `propose`。
 
 ## 何を見つけるか
 
@@ -21,12 +21,33 @@ Issueの3つ（代用・箱・判断できない）に `not_proposed` を足し�
 
 | method | 意味 |
 | --- | --- |
-| `sdk_environment` | SDKが読む環境変数（例：`AWS_ENDPOINT_URL`）で差し替える |
+| `sdk_environment` | SDKが読むサービスごとの接続先の環境変数（S3は `AWS_ENDPOINT_URL_S3`、DynamoDBは `AWS_ENDPOINT_URL_DYNAMODB`、Cognitoは `AWS_ENDPOINT_URL_COGNITO_IDENTITY_PROVIDER`）で差し替える見込み。`setting` にその名前を示す |
 | `app_setting` | アプリ自身の設定（環境変数など）で差し替える。`setting` に名前を示す |
 | `hardcoded` | 接続先がコードに直接書かれている |
 | `unknown` | 読んだ範囲では分からない |
 
 コードの中で接続先がどう決まるかを読んで決める。根拠の行は `switch.references` に付く。
+
+### 決め方（実装）
+
+- 読む範囲は、構成の説明（`repository_map` の `signals`）と同じにそろえた。試験のファイルと、`examples`・`fixtures`・`scripts`・`tools`・`cdk` の下は読まない。コメントの中の記述は拾わない。
+- AWS SDK（`.client("s3")`・`.resource("dynamodb")`・`S3Client(...)` など）：
+  - `endpoint_url=`（JSは `endpoint:`）が無い、または `None`・`undefined` → `sdk_environment`。
+  - `endpoint_url=` の値が環境変数の読み出し（`os.environ[...]`・`os.getenv(...)`・`process.env.X`）か、それを代入した変数 → `app_setting`。
+  - 文字列のリテラル（それを代入した変数を含む） → `hardcoded`。それ以外 → `unknown`。
+- HTTP（`requests`・`httpx`・`urllib.request`・`fetch`・`axios`）：接続先（スキームとホスト）を決める式の先頭で決める。
+  - 先頭が環境変数の読み出しか、それを代入した変数（`LAB_API_URL + "/api/orders"`、`f"{os.environ['X']}/p"` など） → `app_setting`。
+  - 先頭が文字列のリテラル（後ろに環境変数を足していても、`//ホスト/...` も） → `hardcoded`。固定の接続先は、ホストごとに別の依存にする。
+  - `/` 1つで始まるパスはアプリ自身への要求として外部依存にしない。位置引数が無ければ `url=` を読む。
+- 提案：
+  - S3 は `sdk_environment`・`app_setting` なら `substitute`。
+  - DynamoDB・Cognito は代用品が基盤にないので `box`。ただし箱は HTTP で受けて宣言した応答を返すだけで、これらの振る舞いはまねない。
+  - HTTP の `app_setting` は `box`。
+  - どの技術でも、`hardcoded` は `not_proposed`、`unknown` は `undetermined`。`http://` の固定の接続先も、試験の中で外部の本物の名前を奪うことになるので、箱は提案しない。
+- 下書き：
+  - S3 のバケット名は、コードの `Bucket="..."` などのリテラルから、決まりに合うものを最大8件拾う。拾えなければ `<bucket>` の穴を入れ、notes に書く。
+  - アプリ独自の設定で差し替えるものは、`app_env` に候補の値（例 `{"NOTES_S3_ENDPOINT": "http://s3:5000"}`）を出す。基盤は `AWS_ENDPOINT_URL_S3` などを渡すが、アプリ独自の設定は人がレシピの env に書く必要がある。
+  - 箱の `aliases` は空にする。環境変数の値からホスト名は読めないため。
 
 ## レシピの下書き（`recipe_draft`）
 
