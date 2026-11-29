@@ -30,6 +30,12 @@ export function adopt(recipe, draft) {
   // DBの読み出し先。候補に置き換えるが、残した条件が参照する読み出し先は残す。
   // 残さないと、DBの行どうしの対応の条件が、存在しない読み出し先を指す。
   const referenced = new Set(kept.flatMap(c => [c.target, c.relation?.left, c.relation?.right]).filter(Boolean));
+  // 残す読み出し先が前の読み出しの値で絞る（match_from）場合は、その参照先も、さらにその参照先も残す。
+  // 残さないと、取り込んだレシピが、存在しない読み出しを参照して検査で拒否される。
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const p of browser.database) if (referenced.has(p.id) && p.match_from && !referenced.has(p.match_from.read)) { referenced.add(p.match_from.read); grew = true; }
+  }
   const needed = browser.database.filter(p => referenced.has(p.id));
   const taken = new Set(needed.map(p => p.id));
   const added = draft.database.filter(p => !taken.has(p.id));
