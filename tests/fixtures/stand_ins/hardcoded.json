@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "fullName": "example/hardcoded",
+  "reference": "main",
+  "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "inventory": [
+    {
+      "path": "svc/store.py",
+      "mode": "100644"
+    }
+  ],
+  "files": {
+    "svc/store.py": "import boto3\ns3 = boto3.client(\"s3\", endpoint_url=\"https://s3.example.invalid\")\ns3.put_object(Bucket=\"fake-hard\", Key=\"a\", Body=b\"x\")\n"
+  },
+  "omitted": []
+}

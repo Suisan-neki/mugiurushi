@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "fullName": "example/dynamo",
+  "reference": "main",
+  "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "inventory": [
+    {
+      "path": "svc/db.py",
+      "mode": "100644"
+    },
+    {
+      "path": "svc/js.ts",
+      "mode": "100644"
+    },
+    {
+      "path": "svc/lost.py",
+      "mode": "100644"
+    }
+  ],
+  "files": {
+    "svc/db.py": "import boto3\ndb = boto3.resource(\"dynamodb\")\n",
+    "svc/js.ts": "import { DynamoDBClient } from \"@aws-sdk/client-dynamodb\";\nexport const c = new DynamoDBClient({ region: \"us-east-1\" });\nexport const a = new CognitoIdentityProviderClient({ endpoint: \"http://localhost:9000\" });\n",
+    "svc/lost.py": "import boto3\nc = boto3.client(\"cognito-idp\", endpoint_url=make_url())\n"
+  },
+  "omitted": []
+}

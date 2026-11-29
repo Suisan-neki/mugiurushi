@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "fullName": "example/s3-app",
+  "reference": "main",
+  "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "inventory": [
+    {
+      "path": "README.md",
+      "mode": "100644"
+    },
+    {
+      "path": "app/storage.py",
+      "mode": "100644"
+    },
+    {
+      "path": "tests/test_storage.py",
+      "mode": "100644"
+    }
+  ],
+  "files": {
+    "README.md": "# 架空のアップロード用アプリ\n",
+    "app/storage.py": "import boto3\n\n# s3 = boto3.client(\"dynamodb\")\ns3 = boto3.client(\"s3\", region_name=\"us-east-1\")\n\n\ndef save(key, body):\n    s3.put_object(Bucket=\"fake-uploads\", Key=key, Body=body)\n\n\ndef load(key):\n    return s3.get_object(Bucket=\"fake-uploads\", Key=key)\n",
+    "tests/test_storage.py": "import boto3\nc = boto3.client(\"cognito-idp\")\n"
+  },
+  "omitted": []
+}

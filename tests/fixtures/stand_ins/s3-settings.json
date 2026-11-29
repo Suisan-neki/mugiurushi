@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "fullName": "example/s3-settings",
+  "reference": "main",
+  "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "inventory": [
+    {
+      "path": "notes/storage.py",
+      "mode": "100644"
+    },
+    {
+      "path": "notes/ident.py",
+      "mode": "100644"
+    }
+  ],
+  "files": {
+    "notes/storage.py": "import os\nimport boto3\n\ns3 = boto3.client(\n    \"s3\",\n    endpoint_url=os.environ[\"NOTES_S3_ENDPOINT\"],\n)\ns3.put_object(Bucket=\"fake-notes\", Key=\"a\", Body=b\"x\")\n",
+    "notes/ident.py": "import os\nimport boto3\n\nENDPOINT = os.getenv(\"IDENT_S3_URL\")\nc = boto3.resource(\"s3\", endpoint_url=ENDPOINT)\n"
+  },
+  "omitted": []
+}

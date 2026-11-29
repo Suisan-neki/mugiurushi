@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "fullName": "example/s3-app-unread",
+  "reference": "main",
+  "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "inventory": [
+    {
+      "path": "app/storage.py",
+      "mode": "100644"
+    },
+    {
+      "path": "app/extra.py",
+      "mode": "100644"
+    }
+  ],
+  "files": {
+    "app/storage.py": "import boto3\ns3 = boto3.client(\"s3\")\n"
+  },
+  "omitted": []
+}
