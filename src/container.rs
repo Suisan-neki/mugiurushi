@@ -1833,16 +1833,14 @@ impl Session {
         self.boxes
             .iter()
             .map(|b| {
-                let mut ready = b.ready;
+                // 起動のときに決めた準備の結果をそのまま使う。読み出しで真に戻さない。
+                let ready = b.ready;
                 let (log, log_read, mut complete) = if b.container.is_empty() {
                     (crate::boxes::read_log(""), false, false)
                 } else {
                     let (text, read_ok, whole) = read_box_stdout(&b.container);
                     (crate::boxes::read_log(&text), read_ok, whole)
                 };
-                if log.ready {
-                    ready = ready || b.tap.is_some();
-                }
                 if log.truncated {
                     complete = false;
                 }

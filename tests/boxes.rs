@@ -492,10 +492,16 @@ http.server.HTTPServer(("0.0.0.0", 8080), H).serve_forever()
 /// 環境変数の変更は edition 2024 では unsafe で、ほかのスレッドが同時に環境を読み書きすると未定義の動作になる。
 /// Docker の試験は `--test-threads=1` で実行する前提で、Session を始める前にだけ設定する。
 fn use_test_binary() {
-    if std::env::var_os("EEL_RELAY_BINARY").is_none() {
-        // SAFETY: Docker の試験は `--test-threads=1` で1つずつ実行し、Session を始める前に設定する。
-        unsafe { std::env::set_var("EEL_RELAY_BINARY", env!("CARGO_BIN_EXE_mugiurushi")) };
-    }
+    static SET: std::sync::Once = std::sync::Once::new();
+    // 書き込みは1回だけで、`call_once` は完了を待たせる。ほかの Docker の試験は、書き込みの終わった後に読む。
+    SET.call_once(|| {
+        if std::env::var_os("EEL_RELAY_BINARY").is_none() {
+            // SAFETY: 環境変数の書き込みは、この1回だけ。同じ実行ファイルの中の、Docker を使わない試験が
+            // 同時に環境を読む可能性は残る（呼び出しの外では防げない）。Docker の試験は `--test-threads=1`
+            // で実行することを勧める。
+            unsafe { std::env::set_var("EEL_RELAY_BINARY", env!("CARGO_BIN_EXE_mugiurushi")) };
+        }
+    });
 }
 
 fn docker_spec() -> ContainerSpec {
