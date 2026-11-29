@@ -103,9 +103,18 @@ fn host_name(name: &str) -> bool {
         })
 }
 
-/// 数字とドットだけの形（IPv4 の形）。DNS を通らないので、箱の名前・別名には使えない。
+/// IPv4 として解釈されうる形（ドットで区切った1〜4個のラベルが、すべて10進の数字か `0x` で始まる16進）。
+/// DNS を通らないので、箱の名前・別名には使えない。
 fn ipv4_shape(name: &str) -> bool {
-    name.chars().all(|c| c.is_ascii_digit() || c == '.')
+    let labels: Vec<&str> = name.split('.').collect();
+    (1..=4).contains(&labels.len())
+        && labels.iter().all(|l| {
+            let decimal = !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit());
+            let hex = l
+                .strip_prefix("0x")
+                .is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()));
+            decimal || hex
+        })
 }
 
 fn path_ok(path: &str) -> bool {
@@ -117,7 +126,10 @@ fn path_ok(path: &str) -> bool {
 }
 
 fn method_ok(method: &str) -> bool {
-    (1..=16).contains(&method.len()) && method.bytes().all(|b| b.is_ascii_uppercase())
+    (1..=16).contains(&method.len())
+        && method
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 pub fn validate(boxes: &[BoxSpec], services: &[Service]) -> io::Result<()> {
@@ -214,7 +226,7 @@ fn validate_responses(name: &str, responses: &[BoxResponse]) -> io::Result<()> {
             && !method_ok(m)
         {
             return Err(invalid(format!(
-                "箱 {name} の応答の方法 {m:?} は、英大文字だけの1〜16文字（GET など）にしてください"
+                "箱 {name} の応答の方法 {m:?} は、英大文字・数字・ハイフン・下線の1〜16文字（GET、M-SEARCH など）にしてください"
             )));
         }
         if !(200..=599).contains(&r.status) {
@@ -275,8 +287,19 @@ fn secret_header(lower: &str) -> bool {
         "x-auth-token",
         "x-amz-security-token",
     ];
-    const PARTS: [&str; 9] = [
-        "token", "secret", "password", "passwd", "api-key", "apikey", "session", "key", "auth",
+    const PARTS: [&str; 12] = [
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "api-key",
+        "apikey",
+        "session",
+        "key",
+        "auth",
+        "jwt",
+        "assertion",
+        "bearer",
     ];
     EXACT.contains(&lower)
         || PARTS.iter().any(|p| lower.contains(p))
@@ -284,12 +307,20 @@ fn secret_header(lower: &str) -> bool {
         || lower.contains("credential")
 }
 
+/// 値が認証の方式の名前で始まるもの（ヘッダーの名前にかかわらず伏せる）。
+fn secret_value(value: &str) -> bool {
+    let v = value.trim_start().as_bytes();
+    ["bearer ", "basic ", "digest "]
+        .iter()
+        .any(|p| v.len() >= p.len() && v[..p.len()].eq_ignore_ascii_case(p.as_bytes()))
+}
+
 /// 秘密の値になりうるヘッダーの値を `(伏せた。Nバイト)` に置き換える。値そのものや値のハッシュは残さない。
 pub fn mask_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
     headers
         .iter()
         .map(|(k, v)| {
-            if secret_header(&k.to_ascii_lowercase()) {
+            if secret_header(&k.to_ascii_lowercase()) || secret_value(v) {
                 (k.clone(), format!("(伏せた。{}バイト)", v.len()))
             } else {
                 (k.clone(), v.clone())
@@ -1103,6 +1134,54 @@ mod tests {
         let (o, d) = evaluate(&check(Expectation::NotContains, None), Some(&r), "zzz");
         assert_eq!(o, Observed::Pass);
         assert!(d.contains("伏せたヘッダー2件の値は照合していない"));
+    }
+
+    #[test]
+    fn masks_jwt_names_and_scheme_values() {
+        let out = mask_headers(&[
+            ("X-Jwt".into(), "a".into()),
+            ("X-Assertion".into(), "bb".into()),
+            ("X-Bearer-Thing".into(), "ccc".into()),
+            ("X-Custom".into(), "BEARER abc".into()),
+            ("X-Other".into(), "basic dXNlcg==".into()),
+            ("X-Third".into(), "Digest x".into()),
+            ("X-Plain".into(), "basics".into()),
+        ]);
+        for o in &out[..6] {
+            assert!(o.1.starts_with("(伏せた。"), "{o:?}");
+        }
+        assert_eq!(out[6].1, "basics");
+    }
+
+    #[test]
+    fn validate_rejects_ipv4_interpretable_names() {
+        for n in [
+            "0x7f000001",
+            "0x7f.1",
+            "127.1",
+            "1",
+            "0x7f.0x0.0x0.0x1",
+            "10.0.0.5",
+        ] {
+            assert!(!ok(bx("lab", &[n])), "{n}");
+        }
+        for n in ["0xzz", "1.2.3.4.5", "10.example", "0x.1", "a1"] {
+            assert!(ok(bx("lab", &[n])), "{n}");
+        }
+    }
+
+    #[test]
+    fn validate_method_charset() {
+        let with = |m: &str| {
+            let mut b = bx("lab", &[]);
+            b.responses = vec![resp(Some(m), "/", 200, "")];
+            ok(b)
+        };
+        assert!(with("M-SEARCH"));
+        assert!(with("A_B2"));
+        assert!(!with("m-search"));
+        assert!(!with("GE T"));
+        assert!(!with(&"A".repeat(17)));
     }
 
     #[test]
