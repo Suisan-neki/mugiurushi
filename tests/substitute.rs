@@ -177,6 +177,17 @@ fn validate_spec_checks_the_expanded_list_and_the_entrypoint() {
 }
 
 #[test]
+fn an_alias_clashing_with_the_substitute_name_is_rejected() {
+    let mut clash = spec(vec![], vec![s3(&["uploads"])]);
+    clash.services[0].aliases = vec!["s3".into()];
+    assert!(validate_spec(&clash).is_err());
+    clash.services[0].aliases = vec!["s3-real".into()];
+    assert!(validate_spec(&clash).is_err());
+    clash.services[0].aliases = vec!["files.example.test".into()];
+    validate_spec(&clash).unwrap();
+}
+
+#[test]
 fn entrypoint_and_substitutes_are_omitted_from_json_when_unused() {
     let plain = spec(vec![], vec![]);
     let text = serde_json::to_string(&plain).unwrap();
@@ -415,7 +426,12 @@ fn moto_substitute_stores_and_the_foundation_reads_the_object() {
         "{before:?}"
     );
     let response = post(session.port_of("app").unwrap(), "synthetic-note-1");
-    assert!(response.starts_with("HTTP/1.1 201"), "{response}");
+    // Pythonの既定は HTTP/1.0。状態行の2番目の語が 201 であればよい。
+    assert_eq!(
+        response.split_whitespace().nth(1),
+        Some("201"),
+        "{response}"
+    );
     let reads = session.read_object_storage();
     assert_eq!(reads.len(), 1);
     let read = &reads[0];

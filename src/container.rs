@@ -720,16 +720,14 @@ fn validate_services(spec: &ContainerSpec, services: &[Service]) -> io::Result<(
         }
     }
     if spec.egress == Egress::Blocked
-        && spec
-            .services
+        && services
             .iter()
             .any(|s| names.contains(format!("{}-real", s.name).as_str()))
     {
         return Err(invalid("コンテナの名前が中継用の接続先名と重複しています"));
     }
     // 別名は、ほかのコンテナの名前・別名・中継用の接続先名と重ならないこと。重なると、どちらに届くか決まらない。
-    let mut taken: std::collections::BTreeSet<String> = spec
-        .services
+    let mut taken: std::collections::BTreeSet<String> = services
         .iter()
         .flat_map(|s| [s.name.clone(), format!("{}-real", s.name)])
         .collect();
@@ -748,8 +746,7 @@ fn validate_services(spec: &ContainerSpec, services: &[Service]) -> io::Result<(
     }
     if let Some(relay) = &spec.relay {
         if spec.egress != Egress::Blocked
-            || !spec
-                .services
+            || !services
                 .iter()
                 .any(|s| s.name == relay.service && s.ready != ReadyCheck::Completed)
         {
