@@ -15,6 +15,9 @@ client = boto3.client("s3")
 
 
 class Handler(BaseHTTPRequestHandler):
+    # 読み取りの待ち時間の上限（秒）。本文が足りないまま接続が開いていても、保存せずに終える。
+    timeout = 10
+
     def reply(self, status, text):
         data = text.encode("utf-8")
         self.send_response(status)
@@ -34,14 +37,18 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, "not found\n")
             return
         raw = self.headers.get("Content-Length", "")
-        if not raw.isascii() or not raw.isdigit():
+        if not raw.isascii() or not raw.isdigit() or len(raw) > 8:
             self.reply(400, "valid Content-Length is required\n")
             return
         length = int(raw)
         if length > MAX_BODY:
             self.reply(400, "body is larger than 1 MiB\n")
             return
-        body = self.rfile.read(length)
+        try:
+            body = self.rfile.read(length)
+        except (TimeoutError, OSError):
+            self.close_connection = True
+            return
         if len(body) != length:
             self.reply(400, "body is shorter than Content-Length\n")
             return

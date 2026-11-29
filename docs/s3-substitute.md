@@ -20,7 +20,7 @@
 - 代用は今は1件まで。`kind` は `s3` だけ。
 - `service` は、試験用ネットワークの中でmotoに付ける名前。対象は `http://<service>:5000` へ接続する。`containers.services` には書かない（基盤が起動する）。
 - `buckets` は1〜8件で、S3のバケット名の決まりに合うもの。基盤が作る。
-- 対象のコンテナの `env` に、基盤が渡す環境変数と同じ名前（`AWS_ENDPOINT_URL_S3`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_REGION`）を書くと拒否する。
+- 対象のコンテナの `env` に、基盤が渡す環境変数と同じ名前（`AWS_ENDPOINT_URL_S3`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_REGION`、`AWS_DEFAULT_REGION`）を書くと拒否する。
 
 例は [`examples/s3-substitute/recipe.json`](../examples/s3-substitute/recipe.json)。runtimeは `http` で、対象のコンテナへ `POST /notes` を1回送る。本文は [`note.txt`](../examples/s3-substitute/note.txt)。`source` の `repository` と `commit` は、このリポジトリを指す形の例の値である。`commit` は、この例のファイル（app.py など）を含むコミット（統合の後のコミット）に書き換えてから実行する。今の値のコミットには、これらのファイルが含まれない。
 
@@ -30,7 +30,7 @@
 
 1. 固定したイメージ `motoserver/moto@sha256:344e076f31ad1f5ff1ec4492f741e7d42911d1c7a1ef9b1590f56c340b968513`（moto 5.2.6.dev）を、`service` の名前、待ち受け5000、`S3_IGNORE_SUBDOMAIN_BUCKETNAME=true` で起動する（役割は `other`）。
 2. 準備ができたら（`GET /moto-api/`）、署名した `PUT /<bucket>` で各バケットを作る。
-3. そのあと、役割が `app` のコンテナを起動する。対象には `AWS_ENDPOINT_URL_S3=http://<service>:5000`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`（架空のダミー）、`AWS_REGION=us-east-1` を渡す。
+3. そのあと、役割が `app` のコンテナを起動する。対象には `AWS_ENDPOINT_URL_S3=http://<service>:5000`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`（架空のダミー）、`AWS_REGION=us-east-1`、`AWS_DEFAULT_REGION=us-east-1` を渡す。boto3 1.44.9はリージョンを `AWS_DEFAULT_REGION` から読み、`AWS_REGION` は読まないため、両方を渡す（まとめ役の確認、2026-11-29）。
 4. 試行の操作の後に、各バケットの一覧（ListObjectsV2）と各オブジェクトの中身を、SigV4で署名して読む。この読み出しが観測の種類 `object_storage` である。
 
 ## 判定条件
@@ -82,9 +82,9 @@ Issue #256の「調べたこと（2026年11月）」による。
 
 ## 例のアプリの動かし方
 
-[`examples/s3-substitute/app.py`](../examples/s3-substitute/app.py) は、標準ライブラリの `http.server` とboto3だけで動く架空のアプリである。`0.0.0.0:8080` で待ち受け、`GET /health` に200を返す。`POST /notes` の本文（1MiBまで）を、バケット `uploads` のキー `notes/<uuid4>.txt` へ `ServerSideEncryption="AES256"` で保存して201を返す。本文が `Content-Length` より短い、`Content-Length` が無い・不正・1MiB超のときは400で、保存しない。保存に失敗すると502と短い理由を返す。キーは `notes/<uuid4>.txt` で、再起動しても上書きしない。接続先と資格情報はコードに書かず、`boto3.client("s3")` の既定の環境変数の読み込みに任せる。
+[`examples/s3-substitute/app.py`](../examples/s3-substitute/app.py) は、標準ライブラリの `http.server` とboto3だけで動く架空のアプリである。`0.0.0.0:8080` で待ち受け、`GET /health` に200を返す。`POST /notes` の本文（1MiBまで）を、バケット `uploads` のキー `notes/<uuid4>.txt` へ `ServerSideEncryption="AES256"` で保存して201を返す。本文が `Content-Length` より短い、`Content-Length` が無い・不正・1MiB超のときは400で、保存しない。本文が足りないまま10秒を超えたときも、保存せずに接続を閉じる。保存に失敗すると502と短い理由を返す。キーは `notes/<uuid4>.txt` で、再起動しても上書きしない。接続先と資格情報はコードに書かず、`boto3.client("s3")` の既定の環境変数の読み込みに任せる。
 
-手元で試すには、motoを起動して `AWS_ENDPOINT_URL_S3`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`（架空の値）、`AWS_REGION=us-east-1` を設定し、`uploads` を作ってから `python3 app.py` を動かす。レシピでは、対象のコンテナにmotoと同じイメージを使う（boto3が入っているため）。
+手元で試すには、motoを起動して `AWS_ENDPOINT_URL_S3`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`（架空の値）、`AWS_DEFAULT_REGION=us-east-1` を設定し、`uploads` を作ってから `python3 app.py` を動かす。レシピでは、対象のコンテナにmotoと同じイメージを使う（boto3が入っているため）。
 
 ### レシピを実装に載せるときの制約（コードを読んだ結果）
 
