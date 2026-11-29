@@ -412,7 +412,10 @@ pub fn validate(
                 if check.text.is_none() && check.relation.is_none() => {}
             (
                 CheckMethod::ObjectStorage,
-                Expectation::Equal | Expectation::NotEqual | Expectation::Contains | Expectation::NotContains,
+                Expectation::Equal
+                | Expectation::NotEqual
+                | Expectation::Contains
+                | Expectation::NotContains,
             ) if text_ok && check.relation.is_none() => {}
             (CheckMethod::ExitCode, _) => {
                 return Err(invalid(

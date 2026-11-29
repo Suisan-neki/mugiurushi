@@ -768,7 +768,7 @@ fn validate_services(spec: &ContainerSpec, services: &[Service]) -> io::Result<(
             ));
         }
     }
-    start_order(&services)?;
+    start_order(services)?;
     Ok(())
 }
 
@@ -1253,12 +1253,9 @@ impl Session {
             let port = self.port_of(&record.service);
             for bucket in &record.buckets {
                 reads.push(match &port {
-                    Ok(port) => crate::object_storage::read(
-                        &record.service,
-                        bucket,
-                        *port,
-                        &credentials,
-                    ),
+                    Ok(port) => {
+                        crate::object_storage::read(&record.service, bucket, *port, &credentials)
+                    }
                     Err(error) => crate::object_storage::ObjectStorageRead {
                         service: record.service.clone(),
                         bucket: bucket.clone(),

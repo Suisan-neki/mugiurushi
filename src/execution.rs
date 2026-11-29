@@ -266,7 +266,7 @@ pub fn validate_recipe(recipe: &Recipe) -> io::Result<()> {
                     ));
                 }
                 if let Some(target) = &check.target
-                    && !buckets.iter().any(|b| *b == target)
+                    && !buckets.contains(&target)
                 {
                     return Err(invalid(format!(
                         "判定条件 {} の target {target} は、宣言した代用のバケットにありません",

@@ -9,7 +9,8 @@ use mugiurushi::{
 };
 use std::io::{Read, Write};
 
-const APP_IMAGE: &str = "example/app@sha256:0000000000000000000000000000000000000000000000000000000000000000";
+const APP_IMAGE: &str =
+    "example/app@sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
 fn recipe_json(containers: serde_json::Value, checks: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
@@ -41,8 +42,14 @@ fn s3_json(buckets: &[&str]) -> serde_json::Value {
     serde_json::json!([{"kind": "s3", "service": "s3", "buckets": buckets}])
 }
 
-fn check_json(method: &str, expect: &str, text: Option<&str>, target: Option<&str>) -> serde_json::Value {
-    let mut v = serde_json::json!({"id": "c1", "scope": "保存", "method": method, "expect": expect});
+fn check_json(
+    method: &str,
+    expect: &str,
+    text: Option<&str>,
+    target: Option<&str>,
+) -> serde_json::Value {
+    let mut v =
+        serde_json::json!({"id": "c1", "scope": "保存", "method": method, "expect": expect});
     if let Some(t) = text {
         v["text"] = t.into();
     }
@@ -67,21 +74,30 @@ fn s3_check(expect: &str, text: Option<&str>, target: Option<&str>) -> serde_jso
 fn recipe_with_substitutes_is_read_and_accepted() {
     let r = recipe(
         s3_json(&["uploads"]),
-        vec![s3_check("contains", Some("synthetic-note"), Some("uploads"))],
+        vec![s3_check(
+            "contains",
+            Some("synthetic-note"),
+            Some("uploads"),
+        )],
     )
     .unwrap();
     assert_eq!(r.containers.as_ref().unwrap().substitutes.len(), 1);
     validate_recipe(&r).unwrap();
     // 保存して読み直しても、代用の宣言が残る。
     let again: Recipe = serde_json::from_slice(&serde_json::to_vec(&r).unwrap()).unwrap();
-    assert_eq!(again.containers.unwrap().substitutes, r.containers.unwrap().substitutes);
+    assert_eq!(
+        again.containers.unwrap().substitutes,
+        r.containers.unwrap().substitutes
+    );
 }
 
 #[test]
 fn unknown_fields_in_substitutes_are_rejected() {
-    let unknown_field = serde_json::json!([{"kind": "s3", "service": "s3", "buckets": ["uploads"], "extra": 1}]);
+    let unknown_field =
+        serde_json::json!([{"kind": "s3", "service": "s3", "buckets": ["uploads"], "extra": 1}]);
     assert!(recipe(unknown_field, vec![s3_check("nonzero", None, None)]).is_err());
-    let unknown_kind = serde_json::json!([{"kind": "gcs", "service": "s3", "buckets": ["uploads"]}]);
+    let unknown_kind =
+        serde_json::json!([{"kind": "gcs", "service": "s3", "buckets": ["uploads"]}]);
     assert!(recipe(unknown_kind, vec![s3_check("nonzero", None, None)]).is_err());
 }
 
@@ -164,11 +180,17 @@ fn validate_spec_checks_the_expanded_list_and_the_entrypoint() {
 fn entrypoint_and_substitutes_are_omitted_from_json_when_unused() {
     let plain = spec(vec![], vec![]);
     let text = serde_json::to_string(&plain).unwrap();
-    assert!(!text.contains("entrypoint") && !text.contains("substitutes"), "{text}");
+    assert!(
+        !text.contains("entrypoint") && !text.contains("substitutes"),
+        "{text}"
+    );
 }
 
 fn trial_spec(checks: Vec<serde_json::Value>) -> TrialSpec {
-    serde_json::from_value(serde_json::json!({"schema_version": 1, "fault": "normal", "checks": checks})).unwrap()
+    serde_json::from_value(
+        serde_json::json!({"schema_version": 1, "fault": "normal", "checks": checks}),
+    )
+    .unwrap()
 }
 
 fn relative(_: &str) -> std::io::Result<()> {
@@ -193,8 +215,14 @@ fn trial_validation_of_object_storage_checks() {
     assert!(valid(with_relation).is_err());
     // コンテナが無いときは使えない。
     assert!(
-        validate(&trial_spec(vec![s3_check("nonzero", None, None)]), false, false, false, relative)
-            .is_err()
+        validate(
+            &trial_spec(vec![s3_check("nonzero", None, None)]),
+            false,
+            false,
+            false,
+            relative
+        )
+        .is_err()
     );
 }
 
@@ -272,7 +300,11 @@ fn describe_and_source_label_name_the_substitute() {
     assert!(describe(&spec.checks[0], &spec).contains("中身"));
     assert!(describe(&spec.checks[1], &spec).contains("AES256"));
     assert!(describe(&spec.checks[2], &spec).contains("1件以上"));
-    assert!(CheckMethod::ObjectStorage.source_label().contains("代用のS3"));
+    assert!(
+        CheckMethod::ObjectStorage
+            .source_label()
+            .contains("代用のS3")
+    );
 }
 
 fn manifest() -> Manifest {
@@ -314,9 +346,17 @@ fn assessed(checks: Vec<serde_json::Value>, with_substitute: bool) -> Vec<String
 fn assessment_lists_what_the_substitute_did_not_confirm() {
     let lines = assessed(vec![s3_check("nonzero", None, None)], true);
     assert!(lines.iter().any(|l| l.contains("moto で代用")), "{lines:?}");
-    assert!(!lines.iter().any(|l| l.contains("保存の要求で暗号化を指定したか")), "{lines:?}");
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.contains("保存の要求で暗号化を指定したか")),
+        "{lines:?}"
+    );
     let sse = assessed(vec![s3_check("equal", Some("AES256"), None)], true);
-    let notes = sse.iter().filter(|l| l.contains("保存の要求で暗号化を指定したか")).count();
+    let notes = sse
+        .iter()
+        .filter(|l| l.contains("保存の要求で暗号化を指定したか"))
+        .count();
     assert_eq!(notes, 1, "{sse:?}");
     // 代用が無い記録には足さない。
     let none = assessed(vec![s3_check("nonzero", None, None)], false);
@@ -348,7 +388,9 @@ fn docker_spec() -> ContainerSpec {
 
 fn post(port: u16, body: &str) -> String {
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(30))).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .unwrap();
     write!(
         stream,
         "POST /notes HTTP/1.1\r\nHost: app\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -368,7 +410,10 @@ fn moto_substitute_stores_and_the_foundation_reads_the_object() {
     assert!(session.all_ready());
     let before = session.read_object_storage();
     assert_eq!(before.len(), 1);
-    assert!(before[0].complete && before[0].objects.is_empty(), "{before:?}");
+    assert!(
+        before[0].complete && before[0].objects.is_empty(),
+        "{before:?}"
+    );
     let response = post(session.port_of("app").unwrap(), "synthetic-note-1");
     assert!(response.starts_with("HTTP/1.1 201"), "{response}");
     let reads = session.read_object_storage();
@@ -383,6 +428,11 @@ fn moto_substitute_stores_and_the_foundation_reads_the_object() {
     let phase = session.snapshot();
     assert_eq!(phase.substitutes.len(), 1);
     assert!(phase.substitutes[0].buckets_created);
-    assert!(phase.substitutes[0].unconfirmed.iter().any(|l| l.contains("暗号化")));
+    assert!(
+        phase.substitutes[0]
+            .unconfirmed
+            .iter()
+            .any(|l| l.contains("暗号化"))
+    );
     assert_eq!(session.cleanup().unwrap(), Vec::<String>::new());
 }
