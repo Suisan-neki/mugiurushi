@@ -58,6 +58,10 @@ pub enum UnderstandRequest {
         repository: String,
         commit: String,
     },
+    StandIns {
+        repository: String,
+        commit: String,
+    },
 }
 
 #[derive(Clone)]
@@ -105,7 +109,8 @@ impl UnderstandRequest {
             | Self::File {
                 repository, commit, ..
             }
-            | Self::Plan { repository, commit } => Some((repository.clone(), commit.clone())),
+            | Self::Plan { repository, commit }
+            | Self::StandIns { repository, commit } => Some((repository.clone(), commit.clone())),
         }
     }
 }
@@ -346,6 +351,11 @@ impl Store {
             UnderstandRequest::Plan { repository, commit } => {
                 let snapshot = self.load(&repository, &commit)?;
                 let output = reader::read(ReaderRequest::Plan { snapshot })?;
+                (output["snapshot"].clone(), output)
+            }
+            UnderstandRequest::StandIns { repository, commit } => {
+                let snapshot = self.load(&repository, &commit)?;
+                let output = reader::read(ReaderRequest::StandIns { snapshot })?;
                 (output["snapshot"].clone(), output)
             }
             UnderstandRequest::File {
