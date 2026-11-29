@@ -36,6 +36,8 @@ pub enum ObservationKind {
     DatabaseRelation,
     BrowserAttribute,
     BrowserHeader,
+    /// 基盤が代用のS3（moto）から直接読んだオブジェクトの一覧と中身。
+    ObjectStorage,
     /// 手順ごとの画面の構造（入力欄の属性、ボタン、リンク、iframe）。記録は残るが、判定条件には使えない。
     ScreenStructure,
     /// 操作中のHTTPのやり取りの全件（メソッド、パス、状態、一部のヘッダー）。本文は含まない。
@@ -81,7 +83,7 @@ pub struct KindInfo {
 }
 
 impl ObservationKind {
-    pub const ALL: [ObservationKind; 26] = [
+    pub const ALL: [ObservationKind; 27] = [
         Self::ExitCode,
         Self::Stdout,
         Self::Stderr,
@@ -98,6 +100,7 @@ impl ObservationKind {
         Self::DatabaseRelation,
         Self::BrowserAttribute,
         Self::BrowserHeader,
+        Self::ObjectStorage,
         Self::ScreenStructure,
         Self::HttpExchanges,
         Self::ProgramObservation,
@@ -127,6 +130,7 @@ impl ObservationKind {
             CheckMethod::DatabaseRelation => Self::DatabaseRelation,
             CheckMethod::BrowserAttribute => Self::BrowserAttribute,
             CheckMethod::BrowserHeader => Self::BrowserHeader,
+            CheckMethod::ObjectStorage => Self::ObjectStorage,
         }
     }
     pub fn support(self) -> Support {
@@ -147,6 +151,7 @@ impl ObservationKind {
             | Self::DatabaseRelation
             | Self::BrowserAttribute
             | Self::BrowserHeader
+            | Self::ObjectStorage
             | Self::ProgramObservation
             | Self::ReportedObservation => Support::Judged,
             Self::TrafficSummary | Self::ScreenStructure | Self::HttpExchanges => {
@@ -177,6 +182,7 @@ impl ObservationKind {
             Self::DatabaseRelation => "基盤が読み出した試験用DBの行どうしの対応",
             Self::BrowserAttribute => "試験用ブラウザで読み出した画面の要素の属性",
             Self::BrowserHeader => "試験操作中にブラウザが受け取ったHTTP応答のヘッダー",
+            Self::ObjectStorage => "代用のS3に保存されたオブジェクト",
             Self::ScreenStructure => "手順ごとの画面の構造（入力欄の属性・ボタン・リンク・iframe）",
             Self::HttpExchanges => {
                 "操作中のHTTPのやり取りの全件（メソッド・パス・状態・一部のヘッダー）"
@@ -195,6 +201,9 @@ impl ObservationKind {
         match (self, self.support()) {
             (Self::ScreenStructure, _) => {
                 "試行の記録に残るが、判定条件にはできない。入力欄の値は含まない"
+            }
+            (Self::ObjectStorage, _) => {
+                "代用（moto）での保存の観測であり、本物のS3・保存データの暗号化・IAMは確かめていない"
             }
             (_, support) => Self::support_note(support),
         }
