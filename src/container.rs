@@ -630,14 +630,16 @@ pub fn validate_spec(spec: &ContainerSpec) -> io::Result<()> {
     // 箱の名前・別名は、代用を足した後のコンテナの名前・別名と重ならないようにする。
     crate::boxes::validate(&spec.boxes, &services)?;
     // 中継のコンテナ名は `<名前>-tap`。ほかのコンテナ・代用・箱の名前と同じになると、作成に失敗する。
+    // 中継を作るのは外部通信を遮断した設定だけなので、許可した設定には適用しない。
     let all: std::collections::BTreeSet<&str> = services
         .iter()
         .map(|s| s.name.as_str())
         .chain(spec.boxes.iter().map(|b| b.name.as_str()))
         .collect();
-    if let Some(name) = all
-        .iter()
-        .find(|n| all.contains(format!("{n}-tap").as_str()))
+    if spec.egress == Egress::Blocked
+        && let Some(name) = all
+            .iter()
+            .find(|n| all.contains(format!("{n}-tap").as_str()))
     {
         return Err(invalid(format!(
             "コンテナ・代用・箱の名前 {name}-tap が、{name} の前に置く中継のコンテナ名と重なります"
@@ -1784,8 +1786,22 @@ impl Session {
         let mut names = vec![spec.name.clone()];
         names.extend(spec.aliases.iter().cloned());
         let tap = self.start_tap_for(&spec.name, spec.port, None, &names)?;
+        // 中継はホストへ公開しないので、nginx が待ち受けを作って作業プロセスを始めたことを、
+        // 標準エラーの「start worker process」で確かめる（待ち受けは、その前に親プロセスが作る）。
+        // 確かめるまで、対象のコンテナを起動しない。
+        self.boxes[index].tap = Some(tap.clone());
+        let until = Instant::now() + BOX_READY_TIMEOUT;
+        loop {
+            let logs = docker(&["logs", &tap])?;
+            if String::from_utf8_lossy(&logs.stderr).contains("start worker process") {
+                break;
+            }
+            if !inspect_running(&tap).unwrap_or(false) || Instant::now() >= until {
+                return Err(io::Error::other("箱の前の中継が待ち受けを始めなかった"));
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
         let b = &mut self.boxes[index];
-        b.tap = Some(tap);
         b.ready = true;
         b.detail = format!("箱が準備できた（ポート{}）", spec.port);
         Ok(())

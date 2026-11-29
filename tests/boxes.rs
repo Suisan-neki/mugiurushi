@@ -717,3 +717,16 @@ fn a_name_must_not_equal_another_name_with_tap_appended() {
     let r = recipe_from(containers, vec![]).unwrap();
     assert!(error_of(&r).contains("-tap"));
 }
+
+#[test]
+fn tap_name_clash_is_allowed_when_no_tap_is_made() {
+    // 外部通信を許可した設定では中継を作らないので、`app` と `app-tap` は通る。
+    let mut containers = containers_json(serde_json::json!([]));
+    let mut second = containers["services"][0].clone();
+    second["name"] = "app-tap".into();
+    second["role"] = "other".into();
+    containers["services"].as_array_mut().unwrap().push(second);
+    containers["egress"] = "allowed".into();
+    let r = recipe_from(containers, vec![]).unwrap();
+    validate_recipe(&r).unwrap();
+}
