@@ -314,3 +314,18 @@ export function untestedFindings(/** @type {any} */ record, /** @type {any[]} */
     return { finding: f, kind: plan.unclassified ? 'unclassified' : 'unknown', reason: '' };
   });
 }
+
+/**
+ * ブラウザ試験の判定条件を、実行前の確認画面に出す文にする。database は読み出し先の一覧、label は観測の種類の表示名を引く関数。
+ * DBの行の有無（zero・nonzero）は文字列を持たないので、「含む」の文にしない。
+ */
+export function browserConditionText(/** @type {any} */ c, /** @type {any[]} */ database = [], /** @type {(m: string) => string} */ label = m => m) {
+  const column = (/** @type {string} */ id, /** @type {number} */ i) => database.find(q => q.id === id)?.columns?.[i] || '指定列';
+  if (c.method === 'database_relation' && c.relation) {
+    return `${c.scope}：DBから読み取った${c.relation.left_before ? '操作前の' : ''}${c.relation.left}の${column(c.relation.left, c.relation.left_column)}と、操作後の${c.relation.right}の${column(c.relation.right, c.relation.right_column)}が${c.expect === 'not_equal' ? '一致しない' : '一致する'}`;
+  }
+  if (c.method === 'database_rows' && (c.expect === 'zero' || c.expect === 'nonzero')) {
+    return `${c.scope}：DBから読み取った${c.target}の行が${c.expect === 'zero' ? '無い（0行）' : 'ある（1行以上）'}`;
+  }
+  return `${c.scope}：${label(c.method)}（${c.target}）に「${c.text}」を${c.expect === 'not_contains' ? '含まない' : '含む'}`;
+}
