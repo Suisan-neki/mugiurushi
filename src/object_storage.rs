@@ -35,6 +35,9 @@ pub struct StoredObject {
     pub server_side_encryption: Option<String>,
     #[serde(skip)]
     pub content: Vec<u8>,
+    /// 中身を読めたか。記録から読み直すと偽になり、中身に基づく判定には使われない。
+    #[serde(skip)]
+    pub content_loaded: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,10 +48,13 @@ pub struct ObjectStorageRead {
     pub complete: bool,
     pub objects: Vec<StoredObject>,
     /// 一覧で見つけたキーの数。上限で読むのを止めた分も含む（一覧を読めた範囲）。
+    #[serde(default)]
     pub listed: usize,
     /// バケットの既定の暗号化（`GET /<bucket>?encryption` のSSEAlgorithm）。無いか、読めていないときはNone。
+    #[serde(default)]
     pub bucket_encryption: Option<String>,
     /// バケットの既定の暗号化を読めたか（無いことを確かめたときも true）。
+    #[serde(default)]
     pub bucket_encryption_read: bool,
     pub detail: String,
 }
@@ -577,6 +583,7 @@ pub fn read(
                     sha256: crate::environment::sha256(&r.body),
                     server_side_encryption: r.sse,
                     content: r.body,
+                    content_loaded: true,
                 });
             }
             Ok(r) => {
@@ -605,7 +612,7 @@ pub fn read(
     out
 }
 
-const SSE_NOTE: &str = "分かるのは、保存の要求で暗号化（x-amz-server-side-encryption）を指定したかまで。保存データが実際に暗号化されているかは確かめていない";
+const SSE_NOTE: &str = "試行の後にバケットの既定の暗号化が無いことまでは確かめた。試行の途中で既定の暗号化を設定して消した場合は区別できない。分かるのは、保存の要求で暗号化（x-amz-server-side-encryption）を指定したかまで。保存データが実際に暗号化されているかは確かめていない";
 
 /// 読み出しの結果から、判定条件を評価する。`check.method` は見ない。
 pub fn evaluate(
@@ -625,7 +632,14 @@ pub fn evaluate(
         );
     }
     let full = selected.iter().all(|r| r.performed && r.complete);
-    let objects: Vec<&StoredObject> = selected.iter().flat_map(|r| r.objects.iter()).collect();
+    let all_objects = selected.iter().flat_map(|r| r.objects.iter()).count();
+    let objects: Vec<&StoredObject> = selected
+        .iter()
+        .flat_map(|r| r.objects.iter())
+        .filter(|o| o.content_loaded)
+        .collect();
+    // 中身を読めていないオブジェクトがあるときは、無いことを判定しない。
+    let full_content = full && objects.len() == all_objects;
     let count = objects.len();
     let listed: usize = selected.iter().map(|r| r.listed).sum();
     let buckets = selected
@@ -662,7 +676,7 @@ pub fn evaluate(
                         "バケット（{buckets}）の{count}件のうち、中身に指定の文字列を含むものがある"
                     ),
                 )
-            } else if full {
+            } else if full_content {
                 (
                     Observed::Fail,
                     format!(
@@ -684,7 +698,7 @@ pub fn evaluate(
                         "バケット（{buckets}）の{count}件のうち、中身に指定の文字列を含むものがある"
                     ),
                 )
-            } else if full {
+            } else if full_content {
                 (
                     Observed::Pass,
                     format!(
@@ -745,12 +759,12 @@ pub fn evaluate(
                         sse_shown(o)
                     ),
                 )
-            } else if full && count > 0 {
+            } else if full_content && count > 0 {
                 (
                     Observed::Pass,
                     format!("読んだ{count}件すべてで、暗号化の指定が「{text}」だった。{SSE_NOTE}"),
                 )
-            } else if full {
+            } else if full_content {
                 (
                     Observed::NotObserved,
                     format!(
@@ -771,14 +785,14 @@ pub fn evaluate(
                         o.key
                     ),
                 )
-            } else if full && count > 0 {
+            } else if full_content && count > 0 {
                 (
                     Observed::Pass,
                     format!(
                         "読んだ{count}件に、暗号化の指定が「{text}」のものは無かった。{SSE_NOTE}"
                     ),
                 )
-            } else if full {
+            } else if full_content {
                 (
                     Observed::NotObserved,
                     format!(
@@ -924,6 +938,7 @@ mod tests {
             sha256: crate::environment::sha256(content.as_bytes()),
             server_side_encryption: sse.map(str::to_owned),
             content: content.as_bytes().to_vec(),
+            content_loaded: true,
         }
     }
 
@@ -1156,6 +1171,46 @@ mod tests {
         let reads = [rd("images", true, false, vec![])];
         assert_eq!(ev(Expectation::Zero, &reads, ""), Observed::NotObserved);
         assert_eq!(ev(Expectation::Nonzero, &reads, ""), Observed::NotObserved);
+    }
+
+    #[test]
+    fn old_json_without_new_fields_is_readable() {
+        let json = r#"{"service":"s3","bucket":"images","performed":true,"complete":true,"objects":[],"detail":""}"#;
+        let r: ObjectStorageRead = serde_json::from_str(json).unwrap();
+        assert_eq!(r.listed, 0);
+        assert!(r.bucket_encryption.is_none() && !r.bucket_encryption_read);
+    }
+
+    #[test]
+    fn reloaded_record_does_not_prove_absence() {
+        let r = rd(
+            "images",
+            true,
+            true,
+            vec![object("FAKE-VALUE-123", Some("AES256"))],
+        );
+        let back: ObjectStorageRead =
+            serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert!(back.objects[0].content.is_empty() && !back.objects[0].content_loaded);
+        let reads = [back];
+        assert_eq!(
+            ev(Expectation::NotContains, &reads, "FAKE-VALUE-123"),
+            Observed::NotObserved
+        );
+        assert_eq!(
+            ev(Expectation::Contains, &reads, "FAKE-VALUE-123"),
+            Observed::NotObserved
+        );
+        assert_eq!(
+            ev(Expectation::Equal, &reads, "AES256"),
+            Observed::NotObserved
+        );
+        assert_eq!(
+            ev(Expectation::NotEqual, &reads, "X"),
+            Observed::NotObserved
+        );
+        assert_eq!(ev(Expectation::Nonzero, &reads, ""), Observed::Pass);
+        assert_eq!(ev(Expectation::Zero, &reads, ""), Observed::Fail);
     }
 
     #[test]
