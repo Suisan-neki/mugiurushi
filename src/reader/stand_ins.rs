@@ -7,6 +7,8 @@
 //! `Kind::NotProposed` は、接続先がコードに直接書かれていて差し替えられないため、
 //! 代用も箱も提案しない場合に使う（Issue の3つ「代用できる・箱にする・判断できない」に加えたもの）。
 //!
+//! 読む範囲の除外（`scripts`・`tools` など）は、既存の `repository_map::code` の `signals` にそろえた。
+//!
 //! `Reference` は `repository_map` のものを使わず、ここに置く。あちらは項目と `new` が
 //! そのモジュールの中でだけ見える。形は同じ（`path`、`line`）。
 #![cfg_attr(not(test), allow(dead_code))]
@@ -186,6 +188,9 @@ enum Val {
 fn env_read(orig: &str, masked: &str) -> Option<Option<String>> {
     let m = rx!(r"\bos\s*\.\s*environ\s*\[|\bos\s*\.\s*environ\s*\.\s*get\s*\(|\bos\s*\.\s*getenv\s*\(|\bprocess\s*\.\s*env\b")
         .find(masked)?;
+    if m.start() != 0 {
+        return None; // 式の先頭が環境変数の読み出しのときだけ、接続先を決めるものとみなす。
+    }
     let rest = &orig[m.end()..];
     let name = if masked[m.start()..m.end()].contains("process") {
         rx!(r#"^\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)|^\s*\[\s*["']([A-Za-z0-9_]+)["']\s*\]"#)
@@ -199,13 +204,22 @@ fn env_read(orig: &str, masked: &str) -> Option<Option<String>> {
     Some(name.map(|n| n.as_str().to_string()))
 }
 fn classify(orig: &str, masked: &str) -> Val {
+    let (orig, masked) = (orig.trim(), masked.trim());
     if let Some(name) = env_read(orig, masked) {
         return Val::Env(name);
     }
     let t = orig.trim();
-    if let Some(c) = rx!(r#"(?s)^[rbu]?(?:"([^"]*)"|'([^']*)'|`([^`]*)`)\s*$"#).captures(t) {
-        let body = c.iter().skip(1).flatten().next().map_or("", |m| m.as_str());
-        if !body.contains("${") {
+    // f文字列・テンプレートリテラルが、環境変数の読み出しで始まる（`f"{os.environ['X']}/p"`、`${process.env.X}/p`）。
+    if let Some(c) = rx!(r#"^(?:f["']\{|["'`]?\$\{|`\$\{)\s*(.*)$"#).captures(t)
+        && let Some(name) = env_read(&c[1], &c[1])
+    {
+        return Val::Env(name);
+    }
+    // 文字列のリテラルで始まる式は、後ろに何を足しても、接続先はリテラルで決まる。
+    if let Some(c) = rx!(r#"(?s)^([rbuf]?)(?:"([^"]*)"|'([^']*)'|`([^`]*)`)"#).captures(t) {
+        let body = c.iter().skip(2).flatten().next().map_or("", |m| m.as_str());
+        let templated = (&c[1] == "f" || t[c[1].len()..].starts_with('`')) && body.contains('{');
+        if !templated {
             return Val::Literal(body.to_string());
         }
     }
@@ -240,7 +254,11 @@ fn resolve(call: &Call, masked: &str, path: &str, start: usize, end: usize) -> R
             .find(|m| !masked[m.start()..m.end()].trim().is_empty());
         value = Val::Other;
         if let Some(m) = found {
-            let rhs_start = m.end() - 1;
+            let last = call.text[m.start()..m.end()]
+                .chars()
+                .next_back()
+                .map_or(1, char::len_utf8);
+            let rhs_start = m.end() - last;
             let rhs_end = call.text[rhs_start..]
                 .find('\n')
                 .map_or(call.text.len(), |n| rhs_start + n);
@@ -289,8 +307,12 @@ fn aws_switch(tech: Tech, call: &Call, masked: &str, path: &str) -> Switch {
         };
     };
     let mut start = m.end();
-    while call.args[start..].starts_with(char::is_whitespace) {
-        start += 1;
+    while let Some(c) = call.args[start..]
+        .chars()
+        .next()
+        .filter(|c| c.is_whitespace())
+    {
+        start += c.len_utf8();
     }
     let end = value_end(call.masked_args, start);
     let r = resolve(call, masked, path, start, end);
@@ -348,7 +370,7 @@ fn aws_kind(tech: Tech, s: &Switch) -> (Kind, String) {
     }
 }
 
-fn http_found(call: &Call, masked: &str, path: &str, defer_to_request: bool) -> Option<Found> {
+fn http_found(call: &Call, masked: &str, path: &str) -> Option<Found> {
     let end = value_end(call.masked_args, 0);
     let r = resolve(call, masked, path, 0, end);
     let call_line = line_at(call.text, call.head);
@@ -371,14 +393,16 @@ fn http_found(call: &Call, masked: &str, path: &str, defer_to_request: bool) -> 
             if url.is_empty() || url.starts_with('/') {
                 return None; // アプリ自身のAPI（同じ起源）。外部依存にしない。
             }
+            let origin = rx!(r"^(https?://[^/?#\s]*)")
+                .captures(&lower)
+                .map_or(String::new(), |c| c[1].to_string());
             let reason = if lower.starts_with("https://") {
-                "接続先がコードに直接書かれた https:// で差し替えられない。箱は HTTP だけで TLS を受けないので、提案しない。".to_string()
-            } else if lower.starts_with("http://") {
-                let host = rx!(r"^http://([^/:?#\s]+)")
-                    .captures(&lower)
-                    .map_or(String::new(), |c| c[1].to_string());
                 format!(
-                    "接続先（`{host}`）がコードに直接書かれていて差し替えられない。試験用ネットワークで同じ名前を受ければ届く可能性はあるが、\
+                    "接続先（`{origin}`）がコードに直接書かれた https:// で差し替えられない。箱は HTTP だけで TLS を受けないので、提案しない。"
+                )
+            } else if lower.starts_with("http://") {
+                format!(
+                    "接続先（`{origin}`）がコードに直接書かれていて差し替えられない。試験用ネットワークで同じ名前を受ければ届く可能性はあるが、\
                      外部の本物の名前を試験の中で奪うことになるので、箱は提案しない。"
                 )
             } else {
@@ -397,9 +421,6 @@ fn http_found(call: &Call, masked: &str, path: &str, defer_to_request: bool) -> 
             )
         }
         _ => {
-            if defer_to_request {
-                return None;
-            }
             return Some(unknown_http(call, path, call_line, r.references));
         }
     };
@@ -488,7 +509,6 @@ fn scan_file(path: &str, text: &str) -> Vec<Found> {
         rx!(r"\baxios\s*\.\s*(?:get|post|put|patch|delete|head|options)\s*\("),
         rx!(r"\bfetch\s*\("),
     ];
-    let has_request = rx!(r"\burllib\s*\.\s*request\s*\.\s*Request\s*\(").is_match(&masked);
     for re in patterns {
         for (c, _) in find_calls(text, &masked, re) {
             let head = &masked[c.head..];
@@ -502,8 +522,21 @@ fn scan_file(path: &str, text: &str) -> Vec<Found> {
                     continue;
                 }
             }
-            let defer = has_request && head.contains("urlopen");
-            if let Some(f) = http_found(&c, &masked, path, defer) {
+            // `urlopen(req)` の `req` が `urllib.request.Request(...)` の代入なら、Request の側で数えている。
+            if head.contains("urlopen") {
+                let first = c.masked_args[..value_end(c.masked_args, 0)].trim();
+                if rx!(r"^[A-Za-z_][A-Za-z0-9_]*$").is_match(first) {
+                    let assigned = Regex::new(&format!(
+                        r"(?m)^[ \t]*{}\s*=\s*urllib\s*\.\s*request\s*\.\s*Request\s*\(",
+                        regex::escape(first)
+                    ))
+                    .expect("識別子はエスケープ済み");
+                    if assigned.is_match(&masked) {
+                        continue;
+                    }
+                }
+            }
+            if let Some(f) = http_found(&c, &masked, path) {
                 out.push(f);
             }
         }
@@ -544,7 +577,10 @@ fn buckets(files: &[(&str, &str)], paths: &[&str]) -> Vec<String> {
         let masked = mask(text, path.ends_with(".rs"), path.ends_with(".py"));
         for c in rx!(r#"(?i)\bbucket(?:_?name)?\s*[:=]\s*["']([^"'\s]+)["']"#).captures_iter(text) {
             let Some(m) = c.get(0) else { continue };
-            if masked[m.start()..m.start() + 6].trim().is_empty() {
+            if masked
+                .get(m.start()..m.start() + 6)
+                .is_none_or(|h| h.trim().is_empty())
+            {
                 continue;
             }
             let name = c[1].to_string();
@@ -913,6 +949,102 @@ mod tests {
         assert_eq!(boxes.len(), 1);
         assert_eq!(boxes[0]["name"], "dynamodb");
         assert_eq!(p.recipe_draft["containers"]["substitutes"], json!([]));
+    }
+
+    fn inline(files: &[(&str, &str)]) -> Proposals {
+        let inv: Vec<Value> = files
+            .iter()
+            .map(|(p, _)| json!({"path": p, "mode": "100644"}))
+            .collect();
+        let f: Map<String, Value> = files
+            .iter()
+            .map(|(p, t)| (p.to_string(), json!(t)))
+            .collect();
+        let v = json!({"schema": 1, "fullName": "example/inline", "reference": "main",
+            "commit": "c".repeat(40), "inventory": inv, "files": f, "omitted": []});
+        load(&v.to_string())
+    }
+
+    #[test]
+    fn env_in_the_tail_does_not_make_the_destination_a_setting() {
+        let p = inline(&[(
+            "a.py",
+            "import os, requests\nrequests.get(\"https://api.example.invalid/?token=\" + os.getenv(\"TOKEN\"))\n",
+        )]);
+        let d = &p.dependencies[0];
+        assert_eq!(
+            (d.kind, d.switch.method),
+            (Kind::NotProposed, SwitchMethod::Hardcoded)
+        );
+        assert!(!p.recipe_draft.to_string().contains("TOKEN"));
+        let p = inline(&[
+            (
+                "b.py",
+                "import os, requests\nrequests.get(f\"{os.environ['X_URL']}/path\")\n",
+            ),
+            ("c.ts", "fetch(`${process.env.Y_URL}/path`);\n"),
+        ]);
+        assert!(
+            p.dependencies
+                .iter()
+                .all(|d| d.switch.method == SwitchMethod::AppSetting)
+        );
+        let names: Vec<_> = p
+            .dependencies
+            .iter()
+            .map(|d| d.switch.setting.clone().unwrap())
+            .collect();
+        assert_eq!(names, ["X_URL", "Y_URL"]);
+    }
+
+    #[test]
+    fn non_ascii_text_does_not_panic() {
+        let p = inline(&[(
+            "a.py",
+            "import boto3\ns3 = boto3.client(\"s3\", endpoint_url=\u{3000}\u{3000}MAKE())\nBucket=\"ü-bucket\"\nX=é\n",
+        )]);
+        assert_eq!(p.dependencies[0].switch.method, SwitchMethod::Unknown);
+        let p = inline(&[(
+            "b.py",
+            "import os, requests\nU=\u{3000}os.environ[\"Q\"]\nrequests.get(U)\n",
+        )]);
+        assert_eq!(p.dependencies[0].switch.method, SwitchMethod::AppSetting);
+    }
+
+    #[test]
+    fn fixed_urls_are_split_by_origin() {
+        let p = inline(&[(
+            "a.py",
+            "import requests\nrequests.get(\"https://one.example.invalid/a\")\nrequests.get(\"https://two.example.invalid:8443/b\")\nrequests.get(\"https://one.example.invalid/c\")\n",
+        )]);
+        assert_eq!(p.dependencies.len(), 2);
+        assert!(
+            p.dependencies[0]
+                .reason
+                .contains("https://one.example.invalid`")
+        );
+        assert!(
+            p.dependencies[1]
+                .reason
+                .contains("two.example.invalid:8443")
+        );
+        assert_eq!(p.dependencies[0].references.len(), 2);
+    }
+
+    #[test]
+    fn urlopen_is_dropped_only_for_a_request_variable() {
+        let p = inline(&[(
+            "a.py",
+            "import urllib.request\nreq = urllib.request.Request(\"http://x.example.invalid/\")\nurllib.request.urlopen(req)\n",
+        )]);
+        assert_eq!(p.dependencies.len(), 1);
+        assert_eq!(p.dependencies[0].references[0].line, 2);
+        let p = inline(&[(
+            "b.py",
+            "import urllib.request\nurllib.request.urlopen(other)\nurllib.request.urlopen(urllib.request.Request(\"http://y.example.invalid/\"))\n",
+        )]);
+        let kinds: Vec<_> = p.dependencies.iter().map(|d| d.kind).collect();
+        assert_eq!(kinds, [Kind::Undetermined, Kind::NotProposed]);
     }
 
     #[test]
