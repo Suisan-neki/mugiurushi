@@ -87,6 +87,9 @@ pub fn app_env(substitutes: &[Substitute]) -> BTreeMap<String, String> {
             SECRET_ACCESS_KEY.to_string(),
         );
         env.insert("AWS_REGION".to_string(), REGION.to_string());
+        // botocore の設定は、リージョンを AWS_DEFAULT_REGION から読む。AWS_REGION だけでは
+        // boto3 の region_name が空になるので、同じ値を両方に渡す。
+        env.insert("AWS_DEFAULT_REGION".to_string(), REGION.to_string());
     }
     env
 }
@@ -110,6 +113,11 @@ pub fn validate(substitutes: &[Substitute], services: &[Service]) -> io::Result<
         if !service_name(&sub.service) {
             return Err(invalid(
                 "代用のコンテナの名前は、英小文字で始まり英小文字・数字・ハイフンだけの32文字以内です",
+            ));
+        }
+        if sub.service == "localhost" {
+            return Err(invalid(
+                "代用のコンテナの名前に localhost は使えません（対象から見て自分自身になります）",
             ));
         }
         let real = format!("{}-real", sub.service);
@@ -147,6 +155,12 @@ pub fn validate(substitutes: &[Substitute], services: &[Service]) -> io::Result<
     }
     let env = app_env(substitutes);
     for app in apps {
+        if app.env.contains_key("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS") {
+            return Err(invalid(format!(
+                "コンテナ {} の環境変数 AWS_IGNORE_CONFIGURED_ENDPOINT_URLS があると、SDKが代用の接続先を無視します。取り除いてください",
+                app.name
+            )));
+        }
         if let Some(name) = env.keys().find(|k| app.env.contains_key(*k)) {
             return Err(invalid(format!(
                 "コンテナ {} の環境変数 {name} は、代用が渡す名前と重なっています。どちらの値が効くか分からなくなるため、取り除いてください",
@@ -326,6 +340,7 @@ mod tests {
                 "{bad}"
             );
         }
+        assert!(validate(&[sub("localhost", &["uploads"])], &base()).is_err());
         assert!(validate(&[sub("app", &["uploads"])], &base()).is_err());
         assert!(validate(&[sub("app-real", &["uploads"])], &base()).is_err());
         let mut with_alias = base();
@@ -357,6 +372,20 @@ mod tests {
             .env
             .insert("AWS_REGION".into(), "ap-northeast-1".into());
         assert!(validate(&[sub("s3", &["uploads"])], &services).is_err());
+        let mut dr = base();
+        dr[1].env.insert("AWS_DEFAULT_REGION".into(), "x".into());
+        assert!(validate(&[sub("s3", &["uploads"])], &dr).is_err());
+        let mut ig = base();
+        ig[1]
+            .env
+            .insert("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS".into(), "true".into());
+        assert!(validate(&[sub("s3", &["uploads"])], &ig).is_err());
+        // 全体の接続先は AWS_ENDPOINT_URL_S3 が優先されるので拒否しない。
+        let mut ep = base();
+        ep[1]
+            .env
+            .insert("AWS_ENDPOINT_URL".into(), "http://x".into());
+        assert!(validate(&[sub("s3", &["uploads"])], &ep).is_ok());
         // app 以外の env は対象にしない。
         let mut other = base();
         other[0].env.insert("AWS_REGION".into(), "x".into());
@@ -397,7 +426,8 @@ mod tests {
         assert_eq!(env["AWS_ACCESS_KEY_ID"], ACCESS_KEY_ID);
         assert_eq!(env["AWS_SECRET_ACCESS_KEY"], SECRET_ACCESS_KEY);
         assert_eq!(env["AWS_REGION"], "us-east-1");
-        assert_eq!(env.len(), 4);
+        assert_eq!(env["AWS_DEFAULT_REGION"], "us-east-1");
+        assert_eq!(env.len(), 5);
         assert!(app_env(&[]).is_empty());
     }
 
