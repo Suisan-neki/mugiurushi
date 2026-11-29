@@ -3,6 +3,8 @@ pub mod ai;
 mod ai_response;
 pub mod architecture;
 pub mod backup;
+pub mod box_server;
+pub mod boxes;
 pub mod branches;
 pub mod browser;
 pub mod browser_evidence;

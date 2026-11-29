@@ -68,6 +68,10 @@
     "support": "judged"
   },
   {
+    "id": "box_received",
+    "support": "judged"
+  },
+  {
     "id": "screen_structure",
     "support": "recorded_only"
   },

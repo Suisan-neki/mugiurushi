@@ -2,8 +2,8 @@ mod cli;
 
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    // 終了の合図を受けたら、試験用の資源を回収してから終わる。中継として動く場合は、資源を持たないので設定しない。
-    if args.first().map(String::as_str) != Some("relay")
+    // 終了の合図を受けたら、試験用の資源を回収してから終わる。中継・箱として動く場合は、資源を持たないので設定しない。
+    if !matches!(args.first().map(String::as_str), Some("relay" | "box"))
         && let Err(error) = mugiurushi::shutdown::install()
     {
         eprintln!("エラー: 終了の合図を受ける設定ができません: {error}");

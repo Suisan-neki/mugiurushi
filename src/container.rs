@@ -146,6 +146,23 @@ pub struct ContainerSpec {
     /// 役割が app のコンテナへ接続先の環境変数を渡す。`MAX_SERVICES` は広げた後の数で数える。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub substitutes: Vec<crate::substitute::Substitute>,
+    /// 依存先の代わりに要求を受ける箱（#257）。試験用ネットワークの中で、対象より先に起動する。
+    /// 外部通信を遮断した設定（`egress` が blocked）でだけ使える。箱は `MAX_SERVICES` に数えず、
+    /// 箱の件数の上限（`boxes::validate`）で別に数える。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boxes: Vec<crate::boxes::BoxSpec>,
+}
+
+/// 箱の宣言の記録。応答の本文は残さず、件数だけを残す。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxDeclaration {
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub port: u16,
+    /// 宣言した応答の件数。
+    pub responses: usize,
+    /// 箱のコンテナの土台のイメージ。
+    pub image: String,
 }
 
 /// 代用の宣言と、基盤が行ったバケットの作成の記録。
@@ -174,6 +191,11 @@ pub struct RelaySetting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut: Option<crate::relay::CutPoint>,
 }
+
+/// 箱の設定を環境変数で渡すときの上限（バイト）。1つの環境変数は約128KiBまで。
+const MAX_BOX_CONFIG: usize = 120_000;
+/// 箱が準備できる（標準出力に準備の行を書く）までの待ち時間。
+const BOX_READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 中継のコンテナの土台。基盤の実行ファイルをこの中で動かすため、同じ世代のglibcを持つイメージにする。
 const RELAY_IMAGE: &str =
@@ -299,6 +321,12 @@ pub struct ContainerPhase {
     /// 試行の操作の後に、基盤が代用のS3から直接読んだ結果。操作していない試行では空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub object_storage: Vec<crate::object_storage::ObjectStorageRead>,
+    /// 箱の宣言。箱を使わない試行にはない。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub box_declarations: Vec<BoxDeclaration>,
+    /// 試行の操作の後に、基盤が箱の記録から読んだ、箱が受け取った要求。操作していない試行では空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boxes: Vec<crate::boxes::BoxRecord>,
     pub detail: String,
     /// 追跡する値を、操作の前後にDBの文字列型の列から探した結果。記録のみで、判定には使わない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -466,6 +494,17 @@ pub struct Session {
     source: Option<PathBuf>,
     /// 代用の宣言と、バケットの作成の記録。
     substitutes: Vec<SubstituteRecord>,
+    /// 箱の宣言と、起動の状態。宣言の順。
+    boxes: Vec<RunningBox>,
+}
+
+/// 箱の本体と、その前の中継。
+struct RunningBox {
+    spec: crate::boxes::BoxSpec,
+    container: String,
+    tap: Option<String>,
+    ready: bool,
+    detail: String,
 }
 
 struct Running {
@@ -582,7 +621,44 @@ fn substitute_credentials() -> crate::object_storage::Credentials {
 pub fn validate_spec(spec: &ContainerSpec) -> io::Result<()> {
     crate::substitute::validate(&spec.substitutes, &spec.services)?;
     let services = crate::substitute::expand(&spec.services, &spec.substitutes);
-    validate_services(spec, &services)
+    validate_services(spec, &services)?;
+    if !spec.boxes.is_empty() && spec.egress != Egress::Blocked {
+        return Err(invalid(
+            "箱は、外部通信を遮断した設定（egress が blocked）でだけ使えます。箱への接続を、箱の前の中継の記録で数えるためです",
+        ));
+    }
+    // 箱の名前・別名は、代用を足した後のコンテナの名前・別名と重ならないようにする。
+    crate::boxes::validate(&spec.boxes, &services)?;
+    // 中継のコンテナ名は `<名前>-tap`。ほかのコンテナ・代用・箱の名前と同じになると、作成に失敗する。
+    // 中継を作るのは外部通信を遮断した設定だけなので、許可した設定には適用しない。
+    let all: std::collections::BTreeSet<&str> = services
+        .iter()
+        .map(|s| s.name.as_str())
+        .chain(spec.boxes.iter().map(|b| b.name.as_str()))
+        .collect();
+    if spec.egress == Egress::Blocked
+        && let Some(name) = all
+            .iter()
+            .find(|n| all.contains(format!("{n}-tap").as_str()))
+    {
+        return Err(invalid(format!(
+            "コンテナ・代用・箱の名前 {name}-tap が、{name} の前に置く中継のコンテナ名と重なります"
+        )));
+    }
+    for b in &spec.boxes {
+        let config = serde_json::to_string(&crate::box_server::Config {
+            port: b.port,
+            responses: b.responses.clone(),
+        })
+        .map_err(io::Error::other)?;
+        if config.len() > MAX_BOX_CONFIG {
+            return Err(invalid(format!(
+                "箱 {} の応答の宣言が大きすぎます（環境変数で渡すため、全体で{MAX_BOX_CONFIG}バイト以内）",
+                b.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_services(spec: &ContainerSpec, services: &[Service]) -> io::Result<()> {
@@ -1143,6 +1219,17 @@ impl Session {
                     unconfirmed: crate::substitute::unconfirmed(std::slice::from_ref(sub)),
                 })
                 .collect(),
+            boxes: spec
+                .boxes
+                .iter()
+                .map(|b| RunningBox {
+                    spec: b.clone(),
+                    container: String::new(),
+                    tap: None,
+                    ready: false,
+                    detail: "まだ起動していない".to_string(),
+                })
+                .collect(),
         };
         let mut create = vec!["network", "create", "--label", "eel.managed=1"];
         let label = format!("eel.trial={trial}");
@@ -1190,6 +1277,12 @@ impl Session {
                     ])?;
                     session.volumes.push(full);
                 }
+            }
+        }
+        // 対象が起動時に依存先へ接続する場合に備えて、箱を先に起動する。
+        for index in 0..session.boxes.len() {
+            if !session.start_box(index) {
+                return Ok(session);
             }
         }
         for service in start_order(&services)? {
@@ -1519,12 +1612,28 @@ impl Session {
 
     /// 対象の前に置く中継。ホストの127.0.0.1と対象、対象どうしの接続を通し、接続ごとの結果を標準出力へ残す。
     fn start_tap(&self, service: &Service, port: u16) -> io::Result<String> {
+        self.start_tap_for(
+            &service.name,
+            service.expose,
+            Some(port),
+            &public_names(service),
+        )
+    }
+
+    /// 中継を作って起動する。`publish` があれば、ホストの127.0.0.1のそのポートへ公開する。
+    /// 箱の前の中継はホストから直接つなぐ必要がないので、公開しない。
+    fn start_tap_for(
+        &self,
+        target: &str,
+        expose: u16,
+        publish: Option<u16>,
+        names: &[String],
+    ) -> io::Result<String> {
         pull(GATEWAY_IMAGE)?;
-        let name = format!("eel-{}-{}-tap", self.trial, service.name);
+        let name = format!("eel-{}-{}-tap", self.trial, target);
         let config = format!(
             "user root;pid /tmp/tap.pid;error_log /dev/stderr info;events{{}}stream{{resolver 127.0.0.11 valid=1s;resolver_timeout 2s;log_format eel escape=json \"{{\\\"id\\\":$connection,\\\"t\\\":$msec,\\\"client\\\":\\\"$remote_addr\\\",\\\"local\\\":\\\"$server_addr\\\",\\\"status\\\":\\\"$status\\\",\\\"in\\\":$bytes_received,\\\"out\\\":$bytes_sent}}\";access_log /dev/stdout eel;server{{listen {expose};set $upstream {real}:{expose};proxy_half_close on;proxy_pass $upstream;}}}}",
-            expose = service.expose,
-            real = self.alias(&service.name),
+            real = self.alias(target),
         );
         let script = format!(
             "printf '%s' '{config}' > /tmp/tap.conf && exec nginx -c /tmp/tap.conf -g 'daemon off;'"
@@ -1541,11 +1650,12 @@ impl Session {
             "eel.role=tap".into(),
             "--network".into(),
             self.edge.clone(),
-            "--publish".into(),
-            format!("127.0.0.1:{port}:{}", service.expose),
-            "--restart".into(),
-            "no".into(),
         ];
+        if let Some(port) = publish {
+            args.push("--publish".into());
+            args.push(format!("127.0.0.1:{port}:{expose}"));
+        }
+        args.extend(["--restart".into(), "no".into()]);
         harden(&mut args);
         args.extend([
             "--entrypoint".into(),
@@ -1557,7 +1667,7 @@ impl Session {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         docker_text(&refs)?;
         let started = self
-            .connect_as(service, &name)
+            .connect_names(names, &name)
             .and_then(|_| docker_text(&["start", &name]));
         if let Err(error) = started {
             let _ = remove_container(&name);
@@ -1568,15 +1678,235 @@ impl Session {
 
     /// 中継を試験用ネットワークへつなぎ、対象の名前と別名を受け持たせる。
     fn connect_as(&self, service: &Service, tap: &str) -> io::Result<String> {
-        let names = public_names(service);
+        self.connect_names(&public_names(service), tap)
+    }
+
+    fn connect_names(&self, names: &[String], tap: &str) -> io::Result<String> {
         let mut args = vec!["network", "connect"];
-        for name in &names {
+        for name in names {
             args.push("--alias");
             args.push(name);
         }
         args.push(&self.network);
         args.push(tap);
         docker_text(&args)
+    }
+
+    /// 箱を起動する。箱の本体は試験用ネットワーク（内部）に `<名前>-real` の別名でつなぎ、その前に置いた
+    /// 中継が、箱の名前と別名を受け持つ。中継の記録で、対象から箱への接続を数える。
+    /// 起動できなかったときは、理由を記録して偽を返す（以降のコンテナを起動しない）。
+    fn start_box(&mut self, index: usize) -> bool {
+        match self.try_start_box(index) {
+            Ok(()) => true,
+            Err(error) => {
+                let b = &mut self.boxes[index];
+                b.ready = false;
+                b.detail = format!("箱を起動できなかった: {error}");
+                false
+            }
+        }
+    }
+
+    fn try_start_box(&mut self, index: usize) -> io::Result<()> {
+        if crate::shutdown::stopping() {
+            return Err(io::Error::other(
+                "終了の合図を受けたので、コンテナを起動しない",
+            ));
+        }
+        pull(RELAY_IMAGE)?;
+        let binary = match std::env::var_os("EEL_RELAY_BINARY") {
+            Some(path) => PathBuf::from(path),
+            None => std::env::current_exe()?,
+        };
+        let spec = self.boxes[index].spec.clone();
+        let config = serde_json::to_string(&crate::box_server::Config {
+            port: spec.port,
+            responses: spec.responses.clone(),
+        })
+        .map_err(io::Error::other)?;
+        let container = format!("eel-{}-{}", self.trial, spec.name);
+        let mut args: Vec<String> = vec![
+            "create".into(),
+            "--name".into(),
+            container.clone(),
+            "--label".into(),
+            "eel.managed=1".into(),
+            "--label".into(),
+            format!("eel.trial={}", self.trial),
+            "--label".into(),
+            "eel.role=box".into(),
+            "--network".into(),
+            self.network.clone(),
+            "--network-alias".into(),
+            self.alias(&spec.name),
+            "--restart".into(),
+            "no".into(),
+            "--env".into(),
+            format!("{}={config}", crate::box_server::CONFIG_VARIABLE),
+        ];
+        // ポートが1024未満でも待ち受けられるように、NET_BIND_SERVICE を残す（`harden`）。
+        harden(&mut args);
+        args.extend([
+            "--entrypoint".into(),
+            "/box".into(),
+            RELAY_IMAGE.into(),
+            "box".into(),
+        ]);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        docker_text(&refs)?;
+        self.boxes[index].container = container.clone();
+        let started = docker_text(&[
+            "cp",
+            &binary.to_string_lossy(),
+            &format!("{container}:/box"),
+        ])
+        .and_then(|_| docker_text(&["start", &container]));
+        started?;
+        // 実行ファイルがコンテナの中で動かない場合は、すぐに終了する。準備の行が出るまで待つ。
+        let until = Instant::now() + BOX_READY_TIMEOUT;
+        loop {
+            let logs = docker(&["logs", &container])?;
+            if String::from_utf8_lossy(&logs.stdout)
+                .lines()
+                .any(|l| l.trim() == crate::boxes::READY_LINE)
+            {
+                break;
+            }
+            if !inspect_running(&container).unwrap_or(false) || Instant::now() >= until {
+                return Err(io::Error::other(format!(
+                    "箱が準備できなかった。基盤の実行ファイルが箱のコンテナの中で動くことを確認してください（EEL_RELAY_BINARY でLinux向けの実行ファイルを指定できます）: {}",
+                    String::from_utf8_lossy(&logs.stderr)
+                        .chars()
+                        .take(300)
+                        .collect::<String>()
+                )));
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let mut names = vec![spec.name.clone()];
+        names.extend(spec.aliases.iter().cloned());
+        let tap = self.start_tap_for(&spec.name, spec.port, None, &names)?;
+        // 中継はホストへ公開しないので、nginx が待ち受けを作って作業プロセスを始めたことを、
+        // 標準エラーの「start worker process」で確かめる（待ち受けは、その前に親プロセスが作る）。
+        // 確かめるまで、対象のコンテナを起動しない。
+        self.boxes[index].tap = Some(tap.clone());
+        let until = Instant::now() + BOX_READY_TIMEOUT;
+        loop {
+            let logs = docker(&["logs", &tap])?;
+            if String::from_utf8_lossy(&logs.stderr).contains("start worker process") {
+                break;
+            }
+            if !inspect_running(&tap).unwrap_or(false) || Instant::now() >= until {
+                return Err(io::Error::other("箱の前の中継が待ち受けを始めなかった"));
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let b = &mut self.boxes[index];
+        b.ready = true;
+        b.detail = format!("箱が準備できた（ポート{}）", spec.port);
+        Ok(())
+    }
+
+    /// 箱ごとに、箱が受け取った要求と、箱の前の中継が数えた対象からの接続を読む。操作した試行の後、
+    /// `snapshot` の前に呼ぶ。読めなかったものは、読めなかったと記録し、「受け取らなかった」とは扱わない。
+    /// 準備できていない箱がある（起動に失敗した）。操作しない試行でも、この場合は箱の記録を残す。
+    pub fn boxes_not_ready(&self) -> bool {
+        self.boxes.iter().any(|b| !b.ready)
+    }
+
+    pub fn read_boxes(&self) -> Vec<crate::boxes::BoxRecord> {
+        self.read_boxes_for(true)
+    }
+
+    /// `operated` が偽（試験の操作を行っていない）のときは、受け取らなかったことが送らなかったことを
+    /// 示さないので、要求がなければ delivery を Unknown にする。
+    ///
+    /// 読む時点で、箱の前の中継と箱の本体が動いているかを確かめる。中継が止まっていれば接続の記録は
+    /// 信頼できないので、要求がなければ Unknown にする。箱の本体が止まっていて要求がなければ、
+    /// 中継が接続の失敗を記録していれば ConnectionFailed、なければ Unknown にする（NoConnection にしない）。
+    pub fn read_boxes_for(&self, operated: bool) -> Vec<crate::boxes::BoxRecord> {
+        if self.boxes.is_empty() {
+            return vec![];
+        }
+        let addresses = self.addresses();
+        let (rows, _, unavailable) = self.traffic_rows(&addresses);
+        self.boxes
+            .iter()
+            .map(|b| {
+                // 起動のときに決めた準備の結果をそのまま使う。読み出しで真に戻さない。
+                let ready = b.ready;
+                let (log, log_read, mut complete) = if b.container.is_empty() {
+                    (crate::boxes::read_log(""), false, false)
+                } else {
+                    let (text, read_ok, whole) = read_box_stdout(&b.container);
+                    (crate::boxes::read_log(&text), read_ok, whole)
+                };
+                if log.truncated {
+                    complete = false;
+                }
+                let connections: u32 = rows
+                    .iter()
+                    .filter(|r| r.to == b.spec.name && r.from != HOST_CLIENT)
+                    .map(|r| r.connections)
+                    .sum();
+                let failed: u32 = rows
+                    .iter()
+                    .filter(|r| r.to == b.spec.name && r.from != HOST_CLIENT)
+                    .map(|r| r.failed)
+                    .sum();
+                // 中継の記録を読めなければ、接続がなかったとは言えない。
+                let tap_unread = b.tap.is_none() || unavailable.iter().any(|n| n == &b.spec.name);
+                let mut delivery = crate::boxes::delivery(
+                    ready,
+                    log_read && !(tap_unread && log.requests.is_empty()),
+                    log.requests.len(),
+                    connections,
+                    failed,
+                );
+                let mut extra = String::new();
+                if log.requests.is_empty() && b.ready {
+                    let tap_running = b
+                        .tap
+                        .as_deref()
+                        .is_some_and(|t| inspect_running(t).unwrap_or(false));
+                    let box_running = inspect_running(&b.container).unwrap_or(false);
+                    if !tap_running {
+                        delivery = crate::boxes::Delivery::Unknown;
+                        extra = "。箱の前の中継が止まっていたので、接続の記録は信頼できない".into();
+                    } else if !box_running {
+                        delivery = if failed > 0 {
+                            crate::boxes::Delivery::ConnectionFailed
+                        } else {
+                            crate::boxes::Delivery::Unknown
+                        };
+                        extra = "。箱の本体が止まっていた".into();
+                    }
+                }
+                if !operated && log.requests.is_empty() {
+                    delivery = crate::boxes::Delivery::Unknown;
+                    extra.push_str(
+                        "。試験の操作を行っていないので、受け取らなかったことは送らなかったことを示さない",
+                    );
+                }
+                let mut detail = crate::boxes::record_detail(delivery, &log.requests, complete);
+                detail.push_str(&extra);
+                if !b.ready {
+                    detail.push_str(&format!("。{}", b.detail));
+                }
+                crate::boxes::BoxRecord {
+                    name: b.spec.name.clone(),
+                    aliases: b.spec.aliases.clone(),
+                    ready,
+                    log_read,
+                    log_complete: complete,
+                    requests: log.requests,
+                    connections,
+                    failed_connections: failed,
+                    delivery,
+                    detail,
+                }
+            })
+            .collect()
     }
 
     /// プロトコルを解釈する中継を、既存の中継と同じ位置に置く。基盤の実行ファイルをコンテナへ入れて動かす。
@@ -1737,24 +2067,45 @@ impl Session {
 
     /// 中継が記録した接続を、接続元と接続先の対象ごとに集計する。
     fn traffic(&self, addresses: &Addresses) -> (Vec<TrafficSummary>, String) {
+        let (summary, note, _) = self.traffic_rows(addresses);
+        (summary, note)
+    }
+
+    /// 中継の前に置いた接続先（対象と箱）の名前と、その中継。
+    fn taps(&self) -> Vec<(&str, &str)> {
+        let services = self
+            .services
+            .iter()
+            .filter_map(|s| Some((s.spec.name.as_str(), s.tap.as_deref()?)));
+        let boxes = self
+            .boxes
+            .iter()
+            .filter_map(|b| Some((b.spec.name.as_str(), b.tap.as_deref()?)));
+        services.chain(boxes).collect()
+    }
+
+    /// `traffic` と同じ集計に、中継の記録を読めなかった接続先の名前を添えて返す。
+    fn traffic_rows(&self, addresses: &Addresses) -> (Vec<TrafficSummary>, String, Vec<String>) {
         if self.egress == Egress::Allowed {
             return (
                 vec![],
                 "外部通信を許可した試行では、対象どうしの通信を記録していない".into(),
+                vec![],
             );
         }
         let clients = &addresses.clients;
         let mut rows: BTreeMap<(String, String), TrafficSummary> = BTreeMap::new();
         let mut unparsed = 0usize;
         let mut truncated = false;
-        let mut unavailable = vec![];
-        for service in &self.services {
-            let Some(tap) = &service.tap else { continue };
+        let mut unavailable: Vec<String> = vec![];
+        // ログが上限を超え、後半を読んでいない接続先。
+        let mut partial: Vec<String> = vec![];
+        for (target, tap) in self.taps() {
             let edge_ip = addresses.edges.get(tap);
             let output = match docker(&["logs", tap]) {
                 Ok(output) if output.status.success() => output,
                 _ => {
-                    unavailable.push(service.spec.name.as_str());
+                    unavailable.push(target.to_owned());
                     continue;
                 }
             };
@@ -1762,6 +2113,9 @@ impl Session {
             let errors = String::from_utf8_lossy(&output.stderr);
             if text.len() > MAX_TRAFFIC_LOG || errors.len() > MAX_TRAFFIC_LOG {
                 truncated = true;
+                if !partial.iter().any(|n| n == target) {
+                    partial.push(target.to_owned());
+                }
             }
             let text: String = text.chars().take(MAX_TRAFFIC_LOG).collect();
             let errors: String = errors.chars().take(MAX_TRAFFIC_LOG).collect();
@@ -1777,9 +2131,14 @@ impl Session {
                             }
                             None => format!("不明（{}）", entry.client),
                         };
-                        record_connection(&mut rows, &from, &service.spec.name, &entry);
+                        record_connection(&mut rows, &from, target, &entry);
                     }
-                    Err(_) => unparsed += 1,
+                    Err(_) => {
+                        unparsed += 1;
+                        if !partial.iter().any(|n| n == target) {
+                            partial.push(target.to_owned());
+                        }
+                    }
                 }
             }
             for (id, client) in started_connections(&errors) {
@@ -1788,7 +2147,7 @@ impl Session {
                         .get(&client)
                         .cloned()
                         .unwrap_or_else(|| format!("不明（{client}）"));
-                    record_unfinished(&mut rows, &from, &service.spec.name);
+                    record_unfinished(&mut rows, &from, target);
                 }
             }
         }
@@ -1813,7 +2172,8 @@ impl Session {
         if truncated {
             note.push_str("。ログが上限を超えたため後半を省略した");
         }
-        (summary, note)
+        unavailable.extend(partial);
+        (summary, note, unavailable)
     }
 
     /// 中継と対象を止める前に、IPアドレスと名前の対応を読む。止めた後は読めない。
@@ -1829,10 +2189,9 @@ impl Session {
             edges: self
                 .services
                 .iter()
-                .filter_map(|s| {
-                    let tap = s.tap.as_ref()?;
-                    Some((tap.clone(), container_ip(tap, &self.edge)?))
-                })
+                .filter_map(|s| s.tap.as_ref())
+                .chain(self.boxes.iter().filter_map(|b| b.tap.as_ref()))
+                .filter_map(|tap| Some((tap.clone(), container_ip(tap, &self.edge)?)))
                 .collect(),
         }
     }
@@ -1855,7 +2214,7 @@ impl Session {
     }
 
     pub fn all_ready(&self) -> bool {
-        self.services.iter().all(|s| s.ready)
+        self.boxes.iter().all(|b| b.ready) && self.services.iter().all(|s| s.ready)
     }
 
     pub fn stop_database(&mut self) -> io::Result<bool> {
@@ -2254,16 +2613,17 @@ impl Session {
     pub fn snapshot(&self) -> ContainerPhase {
         let addresses = self.addresses();
         if self.egress == Egress::Blocked {
-            for service in &self.services {
-                if let Some(tap) = &service.tap {
-                    let _ = docker(&["stop", "-t", "2", tap]);
-                }
+            for (_, tap) in self.taps() {
+                let _ = docker(&["stop", "-t", "2", tap]);
             }
         }
         let (traffic, traffic_note) = self.traffic(&addresses);
         let (statements, statement_totals, statements_note) = self.statements().unwrap_or_default();
         for service in &self.services {
             let _ = docker(&["stop", "-t", "2", &service.container]);
+        }
+        for b in self.boxes.iter().filter(|b| !b.container.is_empty()) {
+            let _ = docker(&["stop", "-t", "2", &b.container]);
         }
         let leftovers = labeled(&self.trial);
         ContainerPhase {
@@ -2317,6 +2677,18 @@ impl Session {
             http_reads: vec![],
             substitutes: self.substitutes.clone(),
             object_storage: vec![],
+            box_declarations: self
+                .boxes
+                .iter()
+                .map(|b| BoxDeclaration {
+                    name: b.spec.name.clone(),
+                    aliases: b.spec.aliases.clone(),
+                    port: b.spec.port,
+                    responses: b.spec.responses.len(),
+                    image: RELAY_IMAGE.to_string(),
+                })
+                .collect(),
+            boxes: vec![],
             database_scan_before: None,
             database_scan: None,
             value_trace: None,
@@ -2332,6 +2704,14 @@ impl Session {
     }
 
     pub fn cleanup(&mut self) -> io::Result<Vec<String>> {
+        for b in self.boxes.iter().rev() {
+            if let Some(tap) = &b.tap {
+                let _ = remove_container(tap);
+            }
+            if !b.container.is_empty() {
+                let _ = remove_container(&b.container);
+            }
+        }
         for service in self.services.iter().rev() {
             if let Some(tap) = &service.tap {
                 let _ = remove_container(tap);
@@ -2660,6 +3040,40 @@ fn read_logs(container: &str) -> (String, bool) {
         text.push_str(&String::from_utf8_lossy(&err));
     }
     (text, succeeded && out_whole && err_whole)
+}
+
+/// 箱のログの標準出力を読む。箱は要求の記録を標準出力へ1行ずつ書く。
+/// 返すのは、本文、`docker logs` が成功したか、上限内で最後まで読めたか。
+fn read_box_stdout(container: &str) -> (String, bool, bool) {
+    let mut command = Command::new("docker");
+    command
+        .args(["logs", container])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(host) = std::env::var_os("DOCKER_HOST") {
+        command.env("DOCKER_HOST", host);
+    }
+    let Ok(mut child) = command.spawn() else {
+        return (String::new(), false, false);
+    };
+    let stdout = child.stdout.take().map(|p| thread::spawn(move || drain(p)));
+    let stderr = child.stderr.take().map(|p| thread::spawn(move || drain(p)));
+    let collect = |handle: Option<thread::JoinHandle<(Vec<u8>, bool)>>| {
+        handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or((Vec::new(), false))
+    };
+    let (out, out_whole) = collect(stdout);
+    let _ = collect(stderr);
+    let succeeded = child.wait().is_ok_and(|s| s.success());
+    (
+        String::from_utf8_lossy(&out).into_owned(),
+        succeeded,
+        succeeded && out_whole,
+    )
 }
 
 /// コンテナを消す。イメージの宣言でできた、名前を指定していないボリュームも一緒に消す。
@@ -3067,6 +3481,16 @@ mod tests {
     }
 
     #[test]
+    fn box_ports_below_1024_keep_the_bind_capability() {
+        let mut args = vec![];
+        harden(&mut args);
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--cap-add", "NET_BIND_SERVICE"])
+        );
+    }
+
+    #[test]
     fn digest_is_required() {
         assert!(image_digest("nginx:1.27.4-alpine").is_none());
         assert!(image_digest(
@@ -3093,6 +3517,7 @@ mod tests {
             }],
             egress: Egress::default(),
             substitutes: vec![],
+            boxes: vec![],
             relay: None,
         };
         assert!(validate_spec(&spec).is_err());
@@ -3392,6 +3817,7 @@ mod tests {
             }],
             egress: Egress::default(),
             substitutes: vec![],
+            boxes: vec![],
             relay: None,
         };
         assert!(validate_spec(&spec).is_ok());

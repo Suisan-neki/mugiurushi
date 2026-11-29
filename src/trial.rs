@@ -83,6 +83,8 @@ pub enum CheckMethod {
     BrowserAttribute,
     BrowserHeader,
     ObjectStorage,
+    /// 基盤が置いた箱（依存先の代わり）が受け取った要求の記録。
+    BoxReceived,
 }
 impl CheckMethod {
     /// 誰の観測かを示す。対象の報告と基盤の読み出しを同じ扱いにしない。
@@ -105,6 +107,7 @@ impl CheckMethod {
             Self::DatabaseRelation => "基盤が読み出したDBの行どうしの対応",
             Self::DatabaseQuery => "基盤がデータベースを直接読み出した結果",
             Self::ObjectStorage => "基盤が代用のS3（moto）からオブジェクトを直接読み出した結果",
+            Self::BoxReceived => "基盤が置いた箱が受け取った要求の記録",
         }
     }
 }
@@ -456,6 +459,7 @@ pub fn validate(
                 | CheckMethod::DatabaseRows
                 | CheckMethod::DatabaseRelation
                 | CheckMethod::ObjectStorage
+                | CheckMethod::BoxReceived
         ) && !has_containers
         {
             return Err(invalid(
@@ -851,6 +855,11 @@ pub fn evaluate(spec: &TrialSpec, test_value: &str, out: &Outputs) -> Vec<CheckR
                     out.containers.map(|c| c.object_storage.as_slice()),
                     &text,
                 ),
+                CheckMethod::BoxReceived => crate::boxes::evaluate(
+                    check,
+                    out.containers.map(|c| c.boxes.as_slice()),
+                    &text,
+                ),
                 CheckMethod::DatabaseQuery => {
                     match out.containers.and_then(|c| c.database_query.as_deref()) {
                         Some(query) => {
@@ -993,6 +1002,23 @@ pub fn assess(
                 if !result.unconfirmed.contains(line) {
                     result.unconfirmed.push(line.clone());
                 }
+            }
+        }
+        // 箱の宣言は記録に名前と別名だけを残す。文は宣言の内容によらないので、記録から作った宣言で足す。
+        let declared: Vec<crate::boxes::BoxSpec> = containers
+            .box_declarations
+            .iter()
+            .map(|d| crate::boxes::BoxSpec {
+                name: d.name.clone(),
+                aliases: d.aliases.clone(),
+                protocol: crate::boxes::BoxProtocol::Http,
+                port: d.port,
+                responses: vec![],
+            })
+            .collect();
+        for line in crate::boxes::unconfirmed(&declared) {
+            if !result.unconfirmed.contains(&line) {
+                result.unconfirmed.push(line);
             }
         }
         let note = "分かるのは保存の要求で暗号化を指定したかまでで、保存データが実際に暗号化されているかは確かめていない".to_string();
@@ -1139,6 +1165,16 @@ pub fn describe(check: &TrialCheck, spec: &TrialSpec) -> String {
                 }
                 _ => format!("代用のS3の{bucket}オブジェクトの中身に{text}{has}"),
             }
+        }
+        CheckMethod::BoxReceived => {
+            let target = check
+                .target
+                .as_deref()
+                .map(|b| format!("箱 {b} が"))
+                .unwrap_or_else(|| "すべての箱が".into());
+            format!(
+                "{target}受け取った要求（方法・パス・問い合わせ・伏せた後のヘッダー・本文）に{text}{has}。箱の応答は宣言した応答で、本物の依存先の応答ではない"
+            )
         }
         CheckMethod::DatabaseQuery => {
             format!("基盤がデータベースを直接読み出した結果に{text}{has}")
