@@ -249,6 +249,32 @@ pub fn validate_recipe(recipe: &Recipe) -> io::Result<()> {
     }
     if let Some(containers) = &recipe.containers {
         crate::container::validate_spec(containers)?;
+        if let Some(trial) = &recipe.trial {
+            for check in trial
+                .checks
+                .iter()
+                .filter(|c| c.method == crate::trial::CheckMethod::ObjectStorage)
+            {
+                let buckets: Vec<&String> = containers
+                    .substitutes
+                    .iter()
+                    .flat_map(|s| s.buckets.iter())
+                    .collect();
+                if buckets.is_empty() {
+                    return Err(invalid(
+                        "オブジェクトの判定条件には、コンテナの設定の substitutes（代用のS3）が必要です",
+                    ));
+                }
+                if let Some(target) = &check.target
+                    && !buckets.contains(&target)
+                {
+                    return Err(invalid(format!(
+                        "判定条件 {} の target {target} は、宣言した代用のバケットにありません",
+                        check.id
+                    )));
+                }
+            }
+        }
         for service in &containers.services {
             if service.web_build.as_ref().is_some_and(|b| {
                 b.source.repository != recipe.source.repository
@@ -1407,6 +1433,21 @@ pub fn execute_with_dependencies(
         }
         _ => vec![],
     };
+    // 操作した試行だけ、基盤が代用のS3を読む。操作していなければ空のままにし、判定は未観測になる。
+    // 記録を残すために、コンテナを止める `snapshot` より前に読む。
+    let object_storage = match session.as_ref() {
+        Some(session)
+            if proceed
+                && (recipe.http.is_some()
+                    || operate.is_some()
+                    || browser_report.as_ref().is_some_and(|r| {
+                        r.prepared && r.steps.iter().any(|s| s.phase == "action")
+                    })) =>
+        {
+            session.read_object_storage()
+        }
+        _ => vec![],
+    };
     let database_query = session.as_ref().and_then(|s| s.query_database());
     // 操作した試行だけ、操作の後のDBを調べる。操作していない試行の探索は意味を持たない。
     let scan_after = match session.as_ref() {
@@ -1439,6 +1480,7 @@ pub fn execute_with_dependencies(
         phase.database_reads = database_reads;
         phase.database_reads_before = database_reads_before;
         phase.http_reads = http_reads;
+        phase.object_storage = object_storage;
         if !tracked.is_empty() {
             phase.value_trace = Some(crate::tracking::trace(
                 &tracked,

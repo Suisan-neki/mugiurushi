@@ -70,6 +70,7 @@ fn nginx(name: &str, role: ServiceRole) -> Service {
         aliases: vec![],
         engine: Default::default(),
         command: vec![],
+        entrypoint: vec![],
         ready: ReadyCheck::Http {
             path: "/".into(),
             tls: false,
@@ -123,6 +124,7 @@ fn recipe(
         containers: Some(ContainerSpec {
             services,
             egress: Default::default(),
+            substitutes: vec![],
             relay: None,
         }),
         browser: None,
@@ -191,6 +193,7 @@ fn blocked_egress_keeps_the_target_from_reaching_outside() {
     let spec = ContainerSpec {
         services: vec![nginx("web", ServiceRole::App)],
         egress: Egress::Blocked,
+        substitutes: vec![],
         relay: None,
     };
     let mut session = Session::start("egress-blocked", &spec).unwrap();
@@ -256,6 +259,7 @@ fn traffic_between_targets_and_failures_are_recorded() {
             nginx("back", ServiceRole::Other),
         ],
         egress: Egress::Blocked,
+        substitutes: vec![],
         relay: None,
     };
     let mut session = Session::start("traffic", &spec).unwrap();
@@ -299,6 +303,7 @@ fn tag_without_digest_is_rejected() {
     let mut spec = ContainerSpec {
         services: vec![nginx("web", ServiceRole::App)],
         egress: Default::default(),
+        substitutes: vec![],
         relay: None,
     };
     spec.services[0].image = "nginx:1.27.4-alpine".into();
@@ -663,6 +668,7 @@ fn orthanc_stores_the_sample_dicom() {
             aliases: vec![],
             engine: Default::default(),
             command: vec![],
+            entrypoint: vec![],
             ready: ReadyCheck::Http {
                 path: "/system".into(),
                 tls: false,
@@ -754,6 +760,7 @@ fn openemr_becomes_ready_with_pinned_images() {
                 aliases: vec![],
                 engine: Default::default(),
                 command: vec!["mariadbd".into(), "--character-set-server=utf8mb4".into()],
+                entrypoint: vec![],
                 ready: ReadyCheck::Exec {
                     args: vec![
                         "/usr/local/bin/healthcheck.sh".into(),
@@ -777,6 +784,7 @@ fn openemr_becomes_ready_with_pinned_images() {
                 aliases: vec![],
                 engine: Default::default(),
                 command: vec![],
+                entrypoint: vec![],
                 ready: ReadyCheck::Http {
                     path: "/meta/health/readyz".into(),
                     tls: true,
@@ -1218,6 +1226,7 @@ fn postgres(engine: mugiurushi::database::DatabaseEngine) -> ContainerSpec {
             aliases: vec![],
             engine,
             command: vec![],
+            entrypoint: vec![],
             // このイメージは、初期化の間だけUNIXソケットで待ち受けるサーバーを動かし、止めてから本番のサーバーを起動する。
             // 接続先を指定しないと、初期化用のサーバーで準備できたと判定してしまう。TCPで待ち受けるのは本番のサーバーだけである。
             ready: ReadyCheck::Exec {
@@ -1236,6 +1245,7 @@ fn postgres(engine: mugiurushi::database::DatabaseEngine) -> ContainerSpec {
             ready_timeout_ms: 60000,
         }],
         egress: Egress::Blocked,
+        substitutes: vec![],
         relay: None,
     }
 }
@@ -1538,6 +1548,7 @@ fn mariadb_scan_finds_where_a_value_went_without_being_told_the_schema() {
             aliases: vec![],
             engine: Default::default(),
             command: vec![],
+            entrypoint: vec![],
             ready: ReadyCheck::Exec {
                 args: [
                     "/usr/local/bin/healthcheck.sh",
@@ -1551,6 +1562,7 @@ fn mariadb_scan_finds_where_a_value_went_without_being_told_the_schema() {
             ready_timeout_ms: 120000,
         }],
         egress: Egress::Blocked,
+        substitutes: vec![],
         relay: None,
     };
     let mut session = Session::start("maria-scan", &spec).unwrap();
@@ -1630,6 +1642,7 @@ fn mariadb_alone() -> ContainerSpec {
             aliases: vec![],
             engine: Default::default(),
             command: vec![],
+            entrypoint: vec![],
             ready: ReadyCheck::Exec {
                 args: [
                     "/usr/local/bin/healthcheck.sh",
@@ -1643,6 +1656,7 @@ fn mariadb_alone() -> ContainerSpec {
             ready_timeout_ms: 120000,
         }],
         egress: Egress::Blocked,
+        substitutes: vec![],
         relay: None,
     }
 }
@@ -1900,6 +1914,7 @@ fn mariadb_with_relay(cut: Option<mugiurushi::relay::CutPoint>) -> ContainerSpec
             aliases: vec![],
             engine: Default::default(),
             command: vec![],
+            entrypoint: vec![],
             ready: ReadyCheck::Exec {
                 args: [
                     "/usr/local/bin/healthcheck.sh",
@@ -1913,6 +1928,7 @@ fn mariadb_with_relay(cut: Option<mugiurushi::relay::CutPoint>) -> ContainerSpec
             ready_timeout_ms: 120000,
         }],
         egress: Egress::Blocked,
+        substitutes: vec![],
         relay: Some(RelaySetting {
             service: "db".into(),
             protocol: mugiurushi::relay::Protocol::Mysql,
@@ -2245,6 +2261,7 @@ fn a_service_that_never_becomes_ready_leaves_its_last_log_lines() {
         let spec = ContainerSpec {
             services: vec![never_ready(name, &script)],
             egress: Egress::Blocked,
+            substitutes: vec![],
             relay: None,
         };
         let mut session = Session::start("log-tail", &spec).unwrap();
@@ -2297,6 +2314,7 @@ fn a_service_starts_after_the_one_it_waits_for() {
     let spec = |start_after: &[&str]| ContainerSpec {
         services: vec![gateway(start_after), nginx("web", ServiceRole::App)],
         egress: Egress::Blocked,
+        substitutes: vec![],
         relay: None,
     };
     // 指定がなければ、役割の順で入口が先に起動し、準備の前に終了する。アプリは起動しない。
@@ -2391,6 +2409,7 @@ fn files_aliases_and_a_completed_service_work_together() {
         let spec = ContainerSpec {
             services: vec![gateway.clone(), web.clone(), init.clone()],
             egress,
+            substitutes: vec![],
             relay: None,
         };
         let mut session =
@@ -2459,6 +2478,7 @@ fn a_completed_service_that_fails_stops_the_start_and_leaves_its_log() {
     let spec = ContainerSpec {
         services: vec![web, init],
         egress: Egress::Blocked,
+        substitutes: vec![],
         relay: None,
     };
     let mut session = Session::start("completed-failed", &spec).unwrap();
