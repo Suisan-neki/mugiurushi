@@ -129,7 +129,7 @@ fn method_ok(method: &str) -> bool {
     (1..=16).contains(&method.len())
         && method
             .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+            .all(|b| b.is_ascii_alphabetic() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 pub fn validate(boxes: &[BoxSpec], services: &[Service]) -> io::Result<()> {
@@ -214,7 +214,7 @@ fn validate_responses(name: &str, responses: &[BoxResponse]) -> io::Result<()> {
             "箱 {name} の応答の宣言は{MAX_RESPONSES}件までです"
         )));
     }
-    let mut seen: BTreeSet<(Option<&str>, &str)> = BTreeSet::new();
+    let mut seen: BTreeSet<(Option<String>, &str)> = BTreeSet::new();
     for r in responses {
         if !path_ok(&r.path) {
             return Err(invalid(format!(
@@ -226,7 +226,7 @@ fn validate_responses(name: &str, responses: &[BoxResponse]) -> io::Result<()> {
             && !method_ok(m)
         {
             return Err(invalid(format!(
-                "箱 {name} の応答の方法 {m:?} は、英大文字・数字・ハイフン・下線の1〜16文字（GET、M-SEARCH など）にしてください"
+                "箱 {name} の応答の方法 {m:?} は、英字・数字・ハイフン・下線の1〜16文字（GET、M-SEARCH など。照合は大文字小文字を区別しない）にしてください"
             )));
         }
         if !(200..=599).contains(&r.status) {
@@ -254,7 +254,10 @@ fn validate_responses(name: &str, responses: &[BoxResponse]) -> io::Result<()> {
                 "箱 {name} の応答の content_type は、制御文字を含まない{MAX_CONTENT_TYPE_BYTES}バイト以内にしてください"
             )));
         }
-        if !seen.insert((r.method.as_deref(), r.path.as_str())) {
+        if !seen.insert((
+            r.method.as_ref().map(|m| m.to_ascii_uppercase()),
+            r.path.as_str(),
+        )) {
             return Err(invalid(format!(
                 "箱 {name} の応答に、同じ方法とパスの組 {} {} が重複しています",
                 r.method.as_deref().unwrap_or("（すべての方法）"),
@@ -544,6 +547,7 @@ pub fn evaluate(
         r.log_read
             && r.log_complete
             && !r.requests.iter().any(|q| q.body_truncated)
+            && r.failed_connections == 0
             && matches!(r.delivery, Delivery::Received | Delivery::NoConnection)
     });
     let mut notes = Vec::new();
@@ -562,6 +566,12 @@ pub fn evaluate(
                 r.name
             )),
             Delivery::Received => {}
+        }
+        if r.failed_connections > 0 {
+            notes.push(format!(
+                "箱 {} に失敗した接続が{}件あり、その中で送ろうとした内容は確かめられない",
+                r.name, r.failed_connections
+            ));
         }
         if r.log_read && !r.log_complete {
             notes.push(format!("箱 {} の記録は読み切れていない", r.name));
@@ -759,7 +769,7 @@ mod tests {
         )));
         assert!(with(resp(None, &format!("/{}", "a".repeat(1023)), 200, "")));
         assert!(with(resp(Some("GET"), "/", 200, "")));
-        assert!(!with(resp(Some("get"), "/", 200, "")));
+        assert!(with(resp(Some("get"), "/", 200, "")));
         assert!(!with(resp(Some(""), "/", 200, "")));
         assert!(!with(resp(Some(&"A".repeat(17)), "/", 200, "")));
         assert!(!with(resp(None, "/", 199, "")));
@@ -1179,9 +1189,46 @@ mod tests {
         };
         assert!(with("M-SEARCH"));
         assert!(with("A_B2"));
-        assert!(!with("m-search"));
+        assert!(with("m-search"));
+        assert!(!with("m.search"));
         assert!(!with("GE T"));
         assert!(!with(&"A".repeat(17)));
+    }
+
+    #[test]
+    fn evaluate_failed_connections_block_absence_conclusions() {
+        let mut r1 = rec(
+            "lab",
+            vec![req(1, "GET", "/", "", None)],
+            Delivery::Received,
+        );
+        r1.failed_connections = 2;
+        let r = vec![r1];
+        let (o, d) = evaluate(&check(Expectation::NotContains, None), Some(&r), "zzz");
+        assert_eq!(o, Observed::NotObserved);
+        assert!(d.contains("失敗した接続が2件あり、その中で送ろうとした内容は確かめられない"));
+        assert_eq!(
+            evaluate(&check(Expectation::Contains, None), Some(&r), "zzz").0,
+            Observed::NotObserved
+        );
+        assert_eq!(
+            evaluate(&check(Expectation::Contains, None), Some(&r), "GET").0,
+            Observed::Pass
+        );
+        assert_eq!(
+            evaluate(&check(Expectation::NotContains, None), Some(&r), "GET").0,
+            Observed::Fail
+        );
+    }
+
+    #[test]
+    fn validate_method_duplicates_ignore_case() {
+        let mut b = bx("lab", &[]);
+        b.responses = vec![
+            resp(Some("get"), "/a", 200, ""),
+            resp(Some("GET"), "/a", 404, ""),
+        ];
+        assert!(!ok(b));
     }
 
     #[test]
