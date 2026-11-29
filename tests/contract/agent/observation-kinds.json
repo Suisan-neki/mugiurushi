@@ -64,6 +64,10 @@
     "support": "judged"
   },
   {
+    "id": "object_storage",
+    "support": "judged"
+  },
+  {
     "id": "screen_structure",
     "support": "recorded_only"
   },
