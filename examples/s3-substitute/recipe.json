@@ -6,7 +6,7 @@
     "commit": "084e3c99d0c7fc0f975b80a949c5061f3c163589",
     "path": "examples/s3-substitute/app.py",
     "line": 1,
-    "end_line": 67
+    "end_line": 66
   },
   "runtime": "http",
   "entrypoint": "/notes",
@@ -55,10 +55,6 @@
         "image": "motoserver/moto@sha256:344e076f31ad1f5ff1ec4492f741e7d42911d1c7a1ef9b1590f56c340b968513",
         "role": "app",
         "expose": 8080,
-        "command": [
-          "python3",
-          "/app/app.py"
-        ],
         "files": [
           {
             "from": "examples/s3-substitute/app.py",
@@ -71,7 +67,11 @@
             "tls": false
           }
         },
-        "ready_timeout_ms": 60000
+        "ready_timeout_ms": 60000,
+        "entrypoint": [
+          "python3",
+          "/app/app.py"
+        ]
       }
     ],
     "substitutes": [

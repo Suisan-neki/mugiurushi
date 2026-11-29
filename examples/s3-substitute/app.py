@@ -2,8 +2,7 @@
 # 標準ライブラリのhttp.serverとboto3だけで動く。
 # S3の接続先と資格情報はコードに書かず、boto3の既定の環境変数
 # （AWS_ENDPOINT_URL_S3、AWS_ACCESS_KEY_ID、AWS_SECRET_ACCESS_KEY、AWS_REGION）に任せる。
-import itertools
-import threading
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import boto3
@@ -13,8 +12,6 @@ BUCKET = "uploads"
 MAX_BODY = 1024 * 1024
 
 client = boto3.client("s3")
-counter = itertools.count(1)
-lock = threading.Lock()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -36,17 +33,19 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/notes":
             self.reply(404, "not found\n")
             return
-        try:
-            length = int(self.headers.get("Content-Length", ""))
-        except ValueError:
-            self.reply(411, "Content-Length is required\n")
+        raw = self.headers.get("Content-Length", "")
+        if not raw.isascii() or not raw.isdigit():
+            self.reply(400, "valid Content-Length is required\n")
             return
-        if length < 0 or length > MAX_BODY:
-            self.reply(413, "body is larger than 1 MiB\n")
+        length = int(raw)
+        if length > MAX_BODY:
+            self.reply(400, "body is larger than 1 MiB\n")
             return
         body = self.rfile.read(length)
-        with lock:
-            key = f"notes/{next(counter)}.txt"
+        if len(body) != length:
+            self.reply(400, "body is shorter than Content-Length\n")
+            return
+        key = f"notes/{uuid.uuid4()}.txt"
         try:
             client.put_object(
                 Bucket=BUCKET,

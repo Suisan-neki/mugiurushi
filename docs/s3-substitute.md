@@ -22,7 +22,9 @@
 - `buckets` は1〜8件で、S3のバケット名の決まりに合うもの。基盤が作る。
 - 対象のコンテナの `env` に、基盤が渡す環境変数と同じ名前（`AWS_ENDPOINT_URL_S3`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、`AWS_REGION`）を書くと拒否する。
 
-例は [`examples/s3-substitute/recipe.json`](../examples/s3-substitute/recipe.json)。runtimeは `http` で、対象のコンテナへ `POST /notes` を1回送る。本文は [`note.txt`](../examples/s3-substitute/note.txt)。`source` の `repository` と `commit` は、このリポジトリを指す形の例の値である。実行するときは、固定したいコミットに書き換える。
+例は [`examples/s3-substitute/recipe.json`](../examples/s3-substitute/recipe.json)。runtimeは `http` で、対象のコンテナへ `POST /notes` を1回送る。本文は [`note.txt`](../examples/s3-substitute/note.txt)。`source` の `repository` と `commit` は、このリポジトリを指す形の例の値である。`commit` は、この例のファイル（app.py など）を含むコミット（統合の後のコミット）に書き換えてから実行する。今の値のコミットには、これらのファイルが含まれない。
+
+対象のコンテナには、`command` ではなく `entrypoint`（配列。最初の要素が実行ファイル）を書く。motoのイメージのENTRYPOINTが `moto_server` で、`command` はその引数にしかならないため、`entrypoint` で上書きする（`Service` への項目の追加は別のタスクで実装する）。
 
 ## 基盤が行うこと（仕様）
 
@@ -80,7 +82,7 @@ Issue #256の「調べたこと（2026年11月）」による。
 
 ## 例のアプリの動かし方
 
-[`examples/s3-substitute/app.py`](../examples/s3-substitute/app.py) は、標準ライブラリの `http.server` とboto3だけで動く架空のアプリである。`0.0.0.0:8080` で待ち受け、`GET /health` に200を返す。`POST /notes` の本文（1MiBまで）を、バケット `uploads` のキー `notes/<連番>.txt` へ `ServerSideEncryption="AES256"` で保存して201を返す。保存に失敗すると502と短い理由を返す。接続先と資格情報はコードに書かず、`boto3.client("s3")` の既定の環境変数の読み込みに任せる。
+[`examples/s3-substitute/app.py`](../examples/s3-substitute/app.py) は、標準ライブラリの `http.server` とboto3だけで動く架空のアプリである。`0.0.0.0:8080` で待ち受け、`GET /health` に200を返す。`POST /notes` の本文（1MiBまで）を、バケット `uploads` のキー `notes/<uuid4>.txt` へ `ServerSideEncryption="AES256"` で保存して201を返す。本文が `Content-Length` より短い、`Content-Length` が無い・不正・1MiB超のときは400で、保存しない。保存に失敗すると502と短い理由を返す。キーは `notes/<uuid4>.txt` で、再起動しても上書きしない。接続先と資格情報はコードに書かず、`boto3.client("s3")` の既定の環境変数の読み込みに任せる。
 
 手元で試すには、motoを起動して `AWS_ENDPOINT_URL_S3`、`AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`（架空の値）、`AWS_REGION=us-east-1` を設定し、`uploads` を作ってから `python3 app.py` を動かす。レシピでは、対象のコンテナにmotoと同じイメージを使う（boto3が入っているため）。
 
@@ -88,7 +90,7 @@ Issue #256の「調べたこと（2026年11月）」による。
 
 2026-11-29時点の `src/container.rs`、`src/execution.rs` を読んだ結果。実行はしていない。
 
-- コンテナの `command` は、`docker run <イメージ> <command>` の引数として渡るだけで、`--entrypoint` を指定する項目がない。motoのイメージのENTRYPOINTは `["/usr/local/bin/moto_server","-H","0.0.0.0"]`（`docker image inspect`）なので、`command` に `python3 /app/app.py` を書いても、アプリではなく `moto_server` の引数になる。このレシピの `command` は、基盤にENTRYPOINTの上書きが入ったときの形である。それまでは、このレシピは対象を起動できない。
+- `command` は `docker run <イメージ> <command>` の引数として渡るだけで、上書きの項目がなかった。motoのイメージのENTRYPOINTは `["/usr/local/bin/moto_server","-H","0.0.0.0"]`（`docker image inspect`）のため、`command` ではアプリを起動できない。そこで `Service` に `entrypoint` を足し、指定したときだけ `--entrypoint <最初の要素>` を付け、残りを引数にする（まとめ役の決定、2026-11-29。実装は別のタスク）。レシピは `entrypoint` を使う。
 - HTTP操作の本文（`body_file`）、パス、コンテナの `env` には `{{test_value}}` の置き換えが効かない。置き換えが効くのは、`args`、`input`、判定条件の `text` などである。本文はスナップショットのファイルをそのまま送る。そのため例の判定条件は、`{{test_value}}` ではなく、本文に固定で入れた文字列 `eel-s3-sample-note` を使う。`{{test_value}}` で見分けるには、本文への置き換えの対応が要る。
 - `body_file` は、固定したコミットの中の相対パスである。
 
