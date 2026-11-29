@@ -281,16 +281,14 @@ pub fn select(responses: &[BoxResponse], method: &str, path: &str) -> Option<usi
 }
 
 fn secret_header(lower: &str) -> bool {
-    const EXACT: [&str; 7] = [
+    const EXACT: [&str; 5] = [
         "authorization",
         "proxy-authorization",
-        "cookie",
-        "set-cookie",
         "x-api-key",
         "x-auth-token",
         "x-amz-security-token",
     ];
-    const PARTS: [&str; 12] = [
+    const PARTS: [&str; 13] = [
         "token",
         "secret",
         "password",
@@ -303,6 +301,7 @@ fn secret_header(lower: &str) -> bool {
         "jwt",
         "assertion",
         "bearer",
+        "cookie",
     ];
     EXACT.contains(&lower)
         || PARTS.iter().any(|p| lower.contains(p))
@@ -1229,6 +1228,20 @@ mod tests {
             resp(Some("GET"), "/a", 404, ""),
         ];
         assert!(!ok(b));
+    }
+
+    #[test]
+    fn masks_cookie_variants() {
+        let out = mask_headers(&[
+            ("Cookie2".into(), "a".into()),
+            ("Set-Cookie2".into(), "bb".into()),
+            ("X-Cookie-Jar".into(), "ccc".into()),
+            ("Accept".into(), "*/*".into()),
+        ]);
+        assert_eq!(out[0].1, "(伏せた。1バイト)");
+        assert_eq!(out[1].1, "(伏せた。2バイト)");
+        assert_eq!(out[2].1, "(伏せた。3バイト)");
+        assert_eq!(out[3].1, "*/*");
     }
 
     #[test]
