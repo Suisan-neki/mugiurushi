@@ -32,7 +32,16 @@ export async function verifyResultObservations(page, { url, baseView, recipe, ch
   } };
   const evidence = { id: raw.id, run_id: 'synthetic-db-recovery', applicable: true,
     observed: { verdict: 'not_satisfied', reason: '合成の故障中の判定', next_action: '保存操作を再検証する', unconfirmed: [] },
-    summary: { tried: '合成の故障と復旧の記録を表示する', fault: 'DB停止', test_value: 'synthetic', items: [], command: [] },
+    summary: { tried: '合成の故障と復旧の記録を表示する', fault: 'DB停止', test_value: 'synthetic', command: [],
+    items: [
+      { scope: 'f-real', expected: 'a', observed: 'satisfied', source: 's', detail: 'd', fidelity: 'mysql は本物と指定した', fidelity_summary: 'real' },
+      { scope: 'f-unspecified', expected: 'a', observed: 'satisfied', source: 's', detail: 'd', fidelity: 'mysql は指定なし', fidelity_summary: 'unspecified' },
+      { scope: 'f-substitute', expected: 'a', observed: 'satisfied', source: 's', detail: 'd', fidelity: '<img src=x onerror=alert(5)> は代用', fidelity_summary: 'substitute' },
+      { scope: 'f-box', expected: 'a', observed: 'satisfied', source: 's', detail: 'd', fidelity: 'payment は箱', fidelity_summary: 'box' },
+      { scope: 'f-mixed', expected: 'a', observed: 'satisfied', source: 's', detail: 'd', fidelity: 'mysql は代用、payment は箱', fidelity_summary: 'mixed' },
+      { scope: 'f-config', expected: 'a', observed: 'satisfied', source: 's', detail: 'd', fidelity: '構成に代用を含む', fidelity_summary: 'through_configuration' },
+      { scope: 'f-none', expected: 'a', observed: 'satisfied', source: 's', detail: 'd', fidelity: '' },
+    ] },
   };
   raw.execution.recipe.browser.database.find(q => q.id === 'soap-subjective').before_actions = true;
   const workspaceCheck = caseView.workspace.checks.find(item => item.id === checkId);
@@ -123,6 +132,13 @@ export async function verifyResultObservations(page, { url, baseView, recipe, ch
     assert.equal(await coverage.locator('img').count(), 0);
     assert.match(await browserEvidence.innerText(), /操作が未完了となった後の表示/);
     assert.equal(await browserEvidence.locator('img').count(), 0);
+    // 再現度の列。札は文字で出し、サービスの名前はHTMLとして解釈しない。
+    const fidelityRow = scope => card.locator('tbody tr', { hasText: scope }).locator('td[data-fidelity]');
+    for (const [scope, pattern] of [['f-real', /本物と指定.*mysql は本物と指定した/s], ['f-unspecified', /指定なし.*mysql は指定なし/s], ['f-substitute', /代用を経た.*<img src=x onerror=alert\(5\)> は代用/s],
+      ['f-box', /箱を経た.*payment は箱/s], ['f-mixed', /代用・箱を経た.*mysql は代用、payment は箱/s], ['f-config', /代用・箱を含む構成.*構成に代用を含む/s], ['f-none', /記録なし/]]) {
+      assert.match(await fidelityRow(scope).innerText(), pattern, scope);
+    }
+    assert.equal(await card.locator('td[data-fidelity] img').count(), 0, 'サービスの名前をHTMLとして実行しない');
     assert.match(await page.locator('[data-result-questions]').innerText(), /想定した保存先はどこか/);
     assert.doesNotMatch(await page.locator('[data-result-questions]').innerText(), /回答済みの質問/);
     assert.match(await browserEvidence.innerText(), /mysql \/ openemr \/ form_soap/);
