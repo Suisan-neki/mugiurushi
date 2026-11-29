@@ -70,6 +70,10 @@ pub enum ReaderRequest {
     Plan {
         snapshot: Value,
     },
+    /// 外部依存ごとの代用・箱の提案と、レシピの下書きを返す。
+    StandIns {
+        snapshot: Value,
+    },
 }
 /// GitHubのAPIの利用上限を広げるための認証情報。サーバーの起動者が指定したファイルだけから読む。
 fn github_token() -> io::Result<Option<String>> {
@@ -149,7 +153,8 @@ fn read_with<F: github::Fetch>(
         | ReaderRequest::ArchitectureSource { snapshot }
         | ReaderRequest::Inquire { snapshot, .. }
         | ReaderRequest::Function { snapshot, .. }
-        | ReaderRequest::Plan { snapshot } => {
+        | ReaderRequest::Plan { snapshot }
+        | ReaderRequest::StandIns { snapshot } => {
             serde_json::from_value::<snapshot::Snapshot>(snapshot.clone())
                 .map_err(|_| invalid("この画面から保存した読取記録を選んでください。"))?
                 .validate()?
@@ -286,6 +291,9 @@ fn read_with<F: github::Fetch>(
         }
         ReaderRequest::Plan { .. } => Ok(
             json!({"schema_version":1,"snapshot":snapshot,"result":plan::plan(&snapshot,&analysis::analyze(&snapshot, budget))}),
+        ),
+        ReaderRequest::StandIns { .. } => Ok(
+            json!({"schema_version":1,"snapshot":snapshot,"result":stand_ins::propose(&snapshot)}),
         ),
         _ => Ok(
             json!({"schema_version":1,"snapshot":snapshot,"result":overview::overview(&snapshot,&analysis::analyze(&snapshot, budget))}),
