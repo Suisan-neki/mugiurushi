@@ -106,7 +106,14 @@ fn results(
         },
     );
     if let Some(p) = phase {
-        attach_fidelity(&mut out, spec, p, substitutes);
+        let declared = ContainerSpec {
+            services: vec![],
+            egress: Egress::default(),
+            substitutes: substitutes.to_vec(),
+            boxes: vec![],
+            relay: None,
+        };
+        attach_fidelity(&mut out, spec, p, &declared);
     }
     out
 }

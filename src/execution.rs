@@ -1647,13 +1647,10 @@ pub fn execute_with_dependencies(
                     containers: container_phase.as_ref(),
                 },
             );
-            if let Some(phase) = container_phase.as_ref() {
-                let substitutes = recipe
-                    .containers
-                    .as_ref()
-                    .map(|c| c.substitutes.as_slice())
-                    .unwrap_or_default();
-                crate::trial::attach_fidelity(&mut results, spec, phase, substitutes);
+            if let (Some(phase), Some(declared)) =
+                (container_phase.as_ref(), recipe.containers.as_ref())
+            {
+                crate::trial::attach_fidelity(&mut results, spec, phase, declared);
             }
             Some(crate::trial::TrialOutcome {
                 test_value: test_value.clone(),

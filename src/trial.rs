@@ -888,20 +888,20 @@ pub fn evaluate(spec: &TrialSpec, test_value: &str, out: &Outputs) -> Vec<CheckR
 }
 
 /// コンテナを使った試行の判定の結果に、観測の経路上のサービスの再現度を付ける。
-/// `substitutes` はレシピの代用の宣言（どのバケットがどの代用かを決めるのに使う）。
+/// `declared` はレシピのコンテナの宣言で、代用の宣言（どのバケットがどの代用かを決めるのに使う）。
 /// 実行の記録（`ContainerPhase`）と宣言だけで決まるので、Docker は要らない。
 pub fn attach_fidelity(
     results: &mut [CheckResult],
     spec: &TrialSpec,
     containers: &crate::container::ContainerPhase,
-    substitutes: &[crate::substitute::Substitute],
+    declared: &crate::container::ContainerSpec,
 ) {
     for result in results {
         if let Some(check) = spec.checks.iter().find(|c| c.id == result.id) {
             result.fidelity = Some(crate::fidelity::for_check(
                 check,
                 &containers.fidelity,
-                substitutes,
+                &declared.substitutes,
             ));
         }
     }
