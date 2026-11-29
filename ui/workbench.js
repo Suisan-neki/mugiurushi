@@ -1502,6 +1502,15 @@ function coverageBlock(cv) {
     agentExplanation(cv),
     button('対応づけを見直す（試験の設定に戻り、実行前の確認画面で編集する）', () => goto('trial'), 'text'));
 }
+// 観測の経路上のサービスの再現度（docs/fidelity.md）。札は文字で区別し、色には頼らない。値は文字列として出す。
+const FIDELITY_BADGE = { real: '本物と指定', unspecified: '指定なし', substitute: '代用を経た', box: '箱を経た', mixed: '代用・箱を経た', through_configuration: '代用・箱を含む構成', no_service: 'コンテナを観測していない' };
+function fidelityCell(i) {
+  const badge = FIDELITY_BADGE[i.fidelity_summary];
+  const through = ['substitute', 'box', 'mixed', 'through_configuration'].includes(i.fidelity_summary);
+  return h('td', { 'data-fidelity': i.fidelity_summary || 'none' },
+    badge ? h('strong', {}, `【${badge}】`) : null,
+    i.fidelity ? h('span', { class: through ? 'ref-unverified' : '' }, badge ? ' ' : '', i.fidelity) : (badge ? null : '記録なし'));
+}
 function evidenceCard(check, v, e) {
   const s = v.summary;
   const comments = state.view.workspace.statements.filter(x => x.evidence_id === v.id);
@@ -1523,8 +1532,8 @@ function evidenceCard(check, v, e) {
       s.containers?.browser ? h('p', {}, h('strong', {}, 'ブラウザの実行: '), s.containers.browser.completed ? '記録した操作が完了した。' : s.containers.browser.prepared ? '準備はできたが、操作は完了していない。' : '準備できていない。', ' ', s.containers.browser.detail) : null,
       h('figure', { class: 'dads-table' }, h('figcaption', { class: 'dads-table__caption' }, '条件ごとの判定結果'),
         h('table', { class: 'dads-table__table', 'data-cell-border': 'bottom' },
-          h('thead', {}, h('tr', {}, ['確認する範囲', '期待する結果', '観測した結果', '記録の取得元', '詳細'].map(t => h('th', { class: 'dads-table__col-header', scope: 'col' }, t)))),
-          h('tbody', {}, s.items.map(i => h('tr', {}, h('td', {}, i.scope), h('td', {}, i.expected), h('td', { class: 'observed', 'data-observed': i.observed || 'not_observed' }, OBSERVED[i.observed] || '？ 記録がない'), h('td', {}, i.source), h('td', {}, i.detail)))))),
+          h('thead', {}, h('tr', {}, ['確認する範囲', '期待する結果', '観測した結果', '記録の取得元', '再現度', '詳細'].map(t => h('th', { class: 'dads-table__col-header', scope: 'col' }, t)))),
+          h('tbody', {}, s.items.map(i => h('tr', {}, h('td', {}, i.scope), h('td', {}, i.expected), h('td', { class: 'observed', 'data-observed': i.observed || 'not_observed' }, OBSERVED[i.observed] || '？ 記録がない'), h('td', {}, i.source), fidelityCell(i), h('td', {}, i.detail)))))),
       s.state ? h('p', {}, h('strong', {}, '保存先の読み出し（麦漆）: '), s.state.detail, s.state.excerpt ? h('pre', { class: 'output' }, s.state.excerpt) : null) : null)
       : h('p', { class: 'note' }, 'この試行は判定条件の表がない形式です。技術的な詳細を確認してください。'),
     browserEvidence(trace),
