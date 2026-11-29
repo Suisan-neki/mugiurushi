@@ -76,6 +76,7 @@ fn nginx(name: &str, role: ServiceRole) -> Service {
             tls: false,
         },
         ready_timeout_ms: 20000,
+        fidelity: None,
     }
 }
 
@@ -678,6 +679,7 @@ fn orthanc_stores_the_sample_dicom() {
                 tls: false,
             },
             ready_timeout_ms: 60000,
+            fidelity: None,
         }],
         TrialFault::Normal,
         vec![
@@ -774,6 +776,7 @@ fn openemr_becomes_ready_with_pinned_images() {
                     ],
                 },
                 ready_timeout_ms: 120000,
+                fidelity: None,
             },
             Service {
                 name: "openemr".into(),
@@ -794,6 +797,7 @@ fn openemr_becomes_ready_with_pinned_images() {
                     tls: true,
                 },
                 ready_timeout_ms: 240000,
+                fidelity: None,
             },
         ],
         TrialFault::Normal,
@@ -1247,6 +1251,7 @@ fn postgres(engine: mugiurushi::database::DatabaseEngine) -> ContainerSpec {
                 .to_vec(),
             },
             ready_timeout_ms: 60000,
+            fidelity: None,
         }],
         egress: Egress::Blocked,
         substitutes: vec![],
@@ -1565,6 +1570,7 @@ fn mariadb_scan_finds_where_a_value_went_without_being_told_the_schema() {
                 .to_vec(),
             },
             ready_timeout_ms: 120000,
+            fidelity: None,
         }],
         egress: Egress::Blocked,
         substitutes: vec![],
@@ -1660,6 +1666,7 @@ fn mariadb_alone() -> ContainerSpec {
                 .to_vec(),
             },
             ready_timeout_ms: 120000,
+            fidelity: None,
         }],
         egress: Egress::Blocked,
         substitutes: vec![],
@@ -1933,6 +1940,7 @@ fn mariadb_with_relay(cut: Option<mugiurushi::relay::CutPoint>) -> ContainerSpec
                 .to_vec(),
             },
             ready_timeout_ms: 120000,
+            fidelity: None,
         }],
         egress: Egress::Blocked,
         substitutes: vec![],
