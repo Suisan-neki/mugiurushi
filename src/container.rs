@@ -126,6 +126,13 @@ pub struct Service {
     /// 試験用ネットワークの中で、このコンテナに届く別の名前。ドットを含むホスト名を書ける。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
+    /// レシピに書く、このサービスの再現度の宣言（real・substitute・box・unspecified）。
+    /// 宣言として記録するだけで、基盤は中身を確かめない。`substitute`・`box` と書いても、
+    /// 基盤が置いた代用・箱ではなく手書きの宣言として記録する。省略は「指定なし」で、本物とは扱わない。
+    /// 代用（`substitutes`）と箱（`boxes`）は基盤が決めるので、この項目は `services` に書く対象だけが持つ。
+    /// 詳細は docs/fidelity.md。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fidelity: Option<crate::fidelity::Fidelity>,
 }
 
 fn is_zero(value: &u16) -> bool {
@@ -327,6 +334,10 @@ pub struct ContainerPhase {
     /// 試行の操作の後に、基盤が箱の記録から読んだ、箱が受け取った要求。操作していない試行では空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub boxes: Vec<crate::boxes::BoxRecord>,
+    /// サービスごとの再現度（本物・代用・箱・指定なし）。レシピに書いた対象のサービスと、
+    /// 基盤が置いた代用・箱。古い記録にはない（docs/fidelity.md）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fidelity: Vec<crate::fidelity::ServiceFidelity>,
     pub detail: String,
     /// 追跡する値を、操作の前後にDBの文字列型の列から探した結果。記録のみで、判定には使わない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -496,6 +507,8 @@ pub struct Session {
     substitutes: Vec<SubstituteRecord>,
     /// 箱の宣言と、起動の状態。宣言の順。
     boxes: Vec<RunningBox>,
+    /// 起動の前に決めた、サービスごとの再現度。
+    fidelity: Vec<crate::fidelity::ServiceFidelity>,
 }
 
 /// 箱の本体と、その前の中継。
@@ -1204,6 +1217,19 @@ impl Session {
             services: vec![],
             engine,
             cleaned: false,
+            fidelity: crate::fidelity::services(
+                &spec
+                    .services
+                    .iter()
+                    .map(|s| crate::fidelity::Declared {
+                        name: &s.name,
+                        role: s.role,
+                        fidelity: s.fidelity,
+                    })
+                    .collect::<Vec<_>>(),
+                &spec.substitutes,
+                &spec.boxes,
+            ),
             relay: spec.relay.clone().map(|setting| (setting, values)),
             source: source.map(Path::to_path_buf),
             substitutes: spec
@@ -2689,6 +2715,7 @@ impl Session {
                 })
                 .collect(),
             boxes: vec![],
+            fidelity: self.fidelity.clone(),
             database_scan_before: None,
             database_scan: None,
             value_trace: None,
@@ -3514,6 +3541,7 @@ mod tests {
                 entrypoint: vec![],
                 ready: ReadyCheck::Tcp,
                 ready_timeout_ms: 5000,
+                fidelity: None,
             }],
             egress: Egress::default(),
             substitutes: vec![],
@@ -3814,6 +3842,7 @@ mod tests {
                 entrypoint: vec![],
                 ready: ReadyCheck::Http { path: "/".into(), tls: false },
                 ready_timeout_ms: 5000,
+                fidelity: None,
             }],
             egress: Egress::default(),
             substitutes: vec![],
