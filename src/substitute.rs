@@ -46,6 +46,10 @@ fn service_name(name: &str) -> bool {
         && name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
         && name
             .chars()
+            .last()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
@@ -112,7 +116,7 @@ pub fn validate(substitutes: &[Substitute], services: &[Service]) -> io::Result<
     for sub in substitutes {
         if !service_name(&sub.service) {
             return Err(invalid(
-                "代用のコンテナの名前は、英小文字で始まり英小文字・数字・ハイフンだけの32文字以内です",
+                "代用のコンテナの名前は、英小文字で始まり、英小文字か数字で終わる、英小文字・数字・ハイフンだけの32文字以内です",
             ));
         }
         if sub.service == "localhost" {
@@ -155,7 +159,12 @@ pub fn validate(substitutes: &[Substitute], services: &[Service]) -> io::Result<
     }
     let env = app_env(substitutes);
     for app in apps {
-        if app.env.contains_key("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS") {
+        // 値が false なら接続先の無視を無効にするだけなので、拒否しない。
+        if app
+            .env
+            .get("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS")
+            .is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+        {
             return Err(invalid(format!(
                 "コンテナ {} の環境変数 AWS_IGNORE_CONFIGURED_ENDPOINT_URLS があると、SDKが代用の接続先を無視します。取り除いてください",
                 app.name
@@ -326,7 +335,7 @@ mod tests {
 
     #[test]
     fn service_name_collisions() {
-        for bad in ["S3", "1s3", "", &"a".repeat(33), "s_3"] {
+        for bad in ["S3", "1s3", "s3-", "", &"a".repeat(33), "s_3"] {
             assert!(
                 validate(&[sub(bad, &["uploads"])], &base()).is_err(),
                 "{bad}"
@@ -372,6 +381,18 @@ mod tests {
             .env
             .insert("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS".into(), "true".into());
         assert!(validate(&[sub("s3", &["uploads"])], &ig).is_err());
+        for ok in ["false", "FALSE", "False"] {
+            let mut f = base();
+            f[1].env
+                .insert("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS".into(), ok.into());
+            assert!(validate(&[sub("s3", &["uploads"])], &f).is_ok(), "{ok}");
+        }
+        for ng in ["true", "1", "", "no"] {
+            let mut f = base();
+            f[1].env
+                .insert("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS".into(), ng.into());
+            assert!(validate(&[sub("s3", &["uploads"])], &f).is_err(), "{ng}");
+        }
         // 全体の接続先は AWS_ENDPOINT_URL_S3 が優先されるので拒否しない。
         let mut ep = base();
         ep[1]
