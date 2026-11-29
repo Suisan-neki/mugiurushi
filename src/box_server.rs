@@ -128,7 +128,7 @@ where
     out
 }
 
-/// 読んだ本文から、記録と応答を作る。
+/// 読んだ本文から、記録と応答を作る。16MiBを超えた場合の `body_bytes` と `body_sha256` は、読んだ分のもの（全体ではない）。
 fn respond(
     responses: &[BoxResponse],
     method: &str,
@@ -146,14 +146,18 @@ fn respond(
         at_ms,
     );
     if read.over_limit {
-        // 上限を超えた本文は読み切っていない。body_bytes と body_sha256 は読んだ分のもの。
+        // 上限を超えた本文は読み切っていない。body_bytes と body_sha256 は、受け取った全体ではなく、読んだ分のもの。
         received.body_truncated = true;
         received.response = None;
         received.status = 413;
         return (received, 413, Vec::new(), Vec::new());
     }
     if read.failed {
+        // 読み取りの失敗では、宣言の応答は返さず400を返す。記録も実際に返す応答に合わせる。
         received.body_truncated = true;
+        received.response = None;
+        received.status = 400;
+        return (received, 400, Vec::new(), Vec::new());
     }
     (received, status, response_headers, response_body)
 }
@@ -189,9 +193,25 @@ impl Shared {
     /// 標準出力へ1行書く。行が混ざらないよう、ここだけで書く。
     fn emit(&self, line: &str) {
         let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = writeln!(out, "{line}");
-        let _ = out.flush();
+        // 記録を失ったまま動き続けない。基盤は、箱が止まったことを準備・記録の読み出しで知る。
+        if let Err(e) = writeln!(out, "{line}").and_then(|()| out.flush()) {
+            eprintln!("box: 標準出力へ記録を書けません: {e}");
+            std::process::exit(1);
+        }
     }
+}
+
+/// 応答を作る。状態コードやヘッダーの値が不正なら None。
+fn build_response(
+    status: u16,
+    headers: &[(String, String)],
+    body: Vec<u8>,
+) -> Option<hyper::Response<Reply>> {
+    let mut builder = hyper::Response::builder().status(status);
+    for (k, v) in headers {
+        builder = builder.header(k.as_str(), v.as_str());
+    }
+    builder.body(Reply(Some(Bytes::from(body)))).ok()
 }
 
 async fn serve_request(
@@ -215,7 +235,7 @@ async fn serve_request(
         .map(|p| p.as_str().to_string())
         .unwrap_or_else(|| parts.uri.path().to_string());
     let read = read_body(body, MAX_BODY).await;
-    let (received, status, response_headers, response_body) = respond(
+    let (mut received, status, response_headers, response_body) = respond(
         &shared.responses,
         parts.method.as_str(),
         &path_and_query,
@@ -223,24 +243,16 @@ async fn serve_request(
         &read,
         now_ms(),
     );
-    // 記録を書いてから応答を返す。
-    shared.emit(&boxes::request_line(&received));
-    let status = if read.failed && !read.over_limit {
-        400
-    } else {
-        status
+    // 応答を先に作り、実際に返す状態コードで記録を書いてから返す。
+    let response = match build_response(status, &response_headers, response_body) {
+        Some(r) => r,
+        None => {
+            received.status = 500;
+            received.response = None;
+            build_response(500, &[], Vec::new()).expect("500 response")
+        }
     };
-    let mut builder = hyper::Response::builder().status(status);
-    for (k, v) in &response_headers {
-        builder = builder.header(k.as_str(), v.as_str());
-    }
-    let response = builder
-        .body(Reply(Some(Bytes::from(response_body))))
-        .unwrap_or_else(|_| {
-            let mut r = hyper::Response::new(Reply(None));
-            *r.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
-            r
-        });
+    shared.emit(&boxes::request_line(&received));
     Ok(response)
 }
 
@@ -450,6 +462,16 @@ mod tests {
         let (rec, _, _, _) = respond(&[], "POST", "/", &[], &read, 0);
         assert_eq!(rec.body, "abc");
         assert!(rec.body_truncated);
+        assert_eq!((rec.status, rec.response), (400, None));
+        let (_, status, _, _) = respond(&declared(), "POST", "/v1/orders", &[], &read, 0);
+        assert_eq!(status, 400);
+    }
+
+    #[test]
+    fn build_response_rejects_invalid_parts() {
+        assert!(build_response(200, &[h("Content-Type", "text/plain")], vec![]).is_some());
+        assert!(build_response(200, &[h("Content-Type", "a\nb")], vec![]).is_none());
+        assert!(build_response(99, &[], vec![]).is_none());
     }
 
     #[test]
