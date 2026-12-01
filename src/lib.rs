@@ -38,6 +38,7 @@ pub mod runnable;
 pub mod screen;
 pub mod server;
 pub mod shutdown;
+pub mod stand_in_rank;
 pub mod substitute;
 pub mod system_diagram;
 pub mod tracking;

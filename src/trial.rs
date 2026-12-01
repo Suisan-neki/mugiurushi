@@ -1258,6 +1258,9 @@ pub struct Summary {
     pub dependencies: Vec<String>,
     #[serde(default)]
     pub containers: Option<crate::container::ContainerPhase>,
+    /// 箱と代用の並び（#260、docs/fidelity.md）。対象の条件がない・再現度の記録がない古い試行ではない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand_in_ranking: Option<crate::stand_in_rank::Ranking>,
 }
 
 pub fn observed_label(o: Observed) -> &'static str {
@@ -1358,5 +1361,8 @@ pub fn summarize(trace: &crate::execution::ExecutionTrace, command: &[String]) -
         server: outcome.and_then(|o| o.server.clone()),
         dependencies,
         containers: outcome.and_then(|o| o.containers.clone()),
+        stand_in_ranking: outcome
+            .map(|o| crate::stand_in_rank::rank(&o.results))
+            .filter(|r| r.total > 0),
     })
 }
