@@ -136,7 +136,11 @@ fn summary_ranking_matches_the_check_results() {
         .expect("代用の s3");
     // 代用・箱がある構成では、どの判定も経路か構成を通して両方を前提にする。同数なので名前の順。
     let all = ["c-store", "c-box", "c-text", "c-store-2"];
-    let mail = ranking.entries.iter().find(|e| e.name == "mailbox").unwrap();
+    let mail = ranking
+        .entries
+        .iter()
+        .find(|e| e.name == "mailbox")
+        .unwrap();
     assert_eq!(s3_entry.checks, all);
     assert_eq!(mail.checks, all);
     let names: Vec<_> = ranking.entries.iter().map(|e| e.name.as_str()).collect();

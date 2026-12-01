@@ -263,13 +263,19 @@ fn ranking_reaches_json_and_html_through_build_and_is_escaped() {
     assert_eq!(*ranking, serde_json::to_value(&expected).unwrap());
     assert_eq!(ranking["entries"][0]["name"], "mailbox");
     assert_eq!(ranking["entries"][1]["name"], "store");
-    assert_eq!(ranking["entries"][0]["checks"], serde_json::json!(["a", "b", "c"]));
+    assert_eq!(
+        ranking["entries"][0]["checks"],
+        serde_json::json!(["a", "b", "c"])
+    );
 
     let html = review_report::html(&report).unwrap();
     assert!(html.contains("箱と代用の並び（本物になれば前提が外れる条件の数の順）"));
     assert!(html.contains("&lt;i&gt;mail&lt;/i&gt;&amp;co"));
     assert!(html.contains("対象の条件：a、b、c"));
-    assert!(html.contains(&format!("mailbox（箱）：{}", mugiurushi_escape(&expected.entries[0].label))));
+    assert!(html.contains(&format!(
+        "mailbox（箱）：{}",
+        mugiurushi_escape(&expected.entries[0].label)
+    )));
     assert!(html.contains("条件の重要さの重みは付けていない"));
     assert!(!html.contains("<i>mail</i>"));
     assert!(html.find("mailbox（箱）").unwrap() < html.find("store（代用）").unwrap());
@@ -277,7 +283,9 @@ fn ranking_reaches_json_and_html_through_build_and_is_escaped() {
 
 /// 試験用の最小のエスケープ（&, <, >）。本体の `escape` と同じ結果になるかを html の一致で確かめる。
 fn mugiurushi_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 #[test]
@@ -291,6 +299,10 @@ fn records_without_fidelity_or_targets_have_no_ranking() {
         let report = built_from_evidence(results);
         let value = serde_json::to_value(&report).unwrap();
         assert!(first_reference(&value).get("stand_in_ranking").is_none());
-        assert!(!review_report::html(&report).unwrap().contains("箱と代用の並び"));
+        assert!(
+            !review_report::html(&report)
+                .unwrap()
+                .contains("箱と代用の並び")
+        );
     }
 }
