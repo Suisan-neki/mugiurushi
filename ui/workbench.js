@@ -1520,8 +1520,14 @@ function standInRanking(r) {
     h('h5', {}, '箱と代用の並び（本物になれば前提が外れる条件の数の順）'),
     h('p', {}, `対象の条件${r.total}件。`, r.note),
     r.without_record > 0 ? h('p', { class: 'note' }, `再現度の記録がなく数えなかった判定：${r.without_record}件。`) : null,
-    h('ol', {}, (r.entries || []).map((/** @type {any} */ x) => h('li', { 'data-stand-in': x.name },
-      `${x.name}（${FIDELITY_WORD[x.fidelity] || x.fidelity}）：${x.label}。観測の経路上で使った条件：${(x.direct || []).length}件（${ids(x.direct)}）。構成に含むだけの条件：${(x.indirect || []).length}件（${ids(x.indirect)}）`))));
+    h('ol', {}, (r.entries || []).map((/** @type {any} */ x) => {
+      // label は「。」で終わる。0件の部分は出さない。
+      const direct = x.direct || [], indirect = x.indirect || [];
+      return h('li', { 'data-stand-in': x.name },
+        `${x.name}（${FIDELITY_WORD[x.fidelity] || x.fidelity}）：${x.label}`,
+        direct.length ? `観測の経路上で使った条件：${direct.length}件（${ids(direct)}）。` : '',
+        indirect.length ? `構成に含むだけの条件：${indirect.length}件（${ids(indirect)}）。` : '');
+    })));
 }
 function evidenceCard(check, v, e) {
   const s = v.summary;

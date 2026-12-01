@@ -43,8 +43,8 @@ export async function verifyResultObservations(page, { url, baseView, recipe, ch
       { scope: 'f-none', expected: 'a', observed: 'satisfied', source: 's', detail: 'd', fidelity: '' },
     ],
     stand_in_ranking: { total: 7, note: '合成の注記。並びは前提が外れる条件の数の順で、判定の結果ではない。', without_record: 2, entries: [
-      { name: '<i>mysql</i>', fidelity: 'substitute', checks: 3, direct: ['f-substitute', 'f-mixed'], indirect: ['f-config'], needed: 3, label: '代用（合成）' },
-      { name: 'payment', fidelity: 'box', checks: 1, direct: [], indirect: ['f-box'], needed: 1, label: '箱（合成）' },
+      { name: '<i>mysql</i>', fidelity: 'substitute', checks: ['f-substitute', 'f-mixed', 'f-config'], direct: ['f-substitute', 'f-mixed'], indirect: ['f-config'], needed: '本物にして再実行する（合成）', label: '代用のため、本物では前提が外れる条件がある（合成）。' },
+      { name: 'payment', fidelity: 'box', checks: ['f-box'], direct: [], indirect: ['f-box'], needed: '中身を確かめる（合成）', label: '箱のため、中身は確かめていない（合成）。' },
     ] } },
   };
   raw.execution.recipe.browser.database.find(q => q.id === 'soap-subjective').before_actions = true;
@@ -147,8 +147,11 @@ export async function verifyResultObservations(page, { url, baseView, recipe, ch
     const ranking = card.locator('[data-stand-in-ranking]');
     assert.match(await ranking.innerText(), /対象の条件7件。合成の注記/);
     assert.match(await ranking.innerText(), /数えなかった判定：2件/);
-    assert.match(await ranking.locator('[data-stand-in]').first().innerText(), /<i>mysql<\/i>（代用）：代用（合成）。観測の経路上で使った条件：2件（f-substitute、f-mixed）。構成に含むだけの条件：1件（f-config）/);
-    assert.match(await ranking.locator('[data-stand-in]').nth(1).innerText(), /payment（箱）.*使った条件：0件（）.*1件（f-box）/);
+    const first = await ranking.locator('[data-stand-in]').first().innerText(), second = await ranking.locator('[data-stand-in]').nth(1).innerText();
+    assert.match(first, /<i>mysql<\/i>（代用）：代用のため、本物では前提が外れる条件がある（合成）。観測の経路上で使った条件：2件（f-substitute、f-mixed）。構成に含むだけの条件：1件（f-config）。/);
+    assert.match(second, /payment（箱）：箱のため、中身は確かめていない（合成）。構成に含むだけの条件：1件（f-box）。/);
+    assert.doesNotMatch(second, /観測の経路上で使った条件/, '0件の部分は出さない');
+    assert.doesNotMatch(await ranking.innerText(), /。。|（）/, '句点を重ねず、空の括弧を出さない');
     assert.equal(await ranking.locator('i').count(), 0, '名前をタグとして解釈しない');
     assert.match(await page.locator('[data-result-questions]').innerText(), /想定した保存先はどこか/);
     assert.doesNotMatch(await page.locator('[data-result-questions]').innerText(), /回答済みの質問/);
