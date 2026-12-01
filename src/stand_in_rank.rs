@@ -1,22 +1,30 @@
 //! 判定できない・代用や箱を前提にした判定条件の数で、箱と代用を並べる（#260）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::fidelity::{Fidelity, Origin, ServiceFidelity, Summary};
 use crate::trial::{CheckResult, Observed};
 
-/// 箱・代用ごとの集計。並び順は `checks` の数の多い順、同数なら名前の順。
+/// 箱・代用ごとの集計。並び順は `direct` の数、`indirect` の数の多い順、同数なら名前の順。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RankEntry {
     pub name: String,
     pub fidelity: Fidelity,
-    /// この箱・代用が原因に含まれる対象の判定条件の id（判定条件の順）。
+    /// この箱・代用が原因に含まれる対象の判定条件の id（判定条件の順）。`direct` と `indirect` を合わせたもの。
     pub checks: Vec<String>,
     /// 何が分かれば、または何をすれば埋まるか。
     pub needed: String,
     pub label: String,
+    /// この箱・代用を観測の経路上で使った（`observed` にある）条件の id。
+    /// 経路の外の構成に含まれるだけの条件と区別するために足した。古い保存データにはないので既定は空。
+    #[serde(default)]
+    pub direct: Vec<String>,
+    /// 観測の経路にはなく、試行の構成（`configuration`）にだけある条件の id。
+    /// `for_check` は観測していない箱・代用をすべて構成に入れるので、`direct` と分けて数える。
+    #[serde(default)]
+    pub indirect: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,6 +33,10 @@ pub struct Ranking {
     pub total: usize,
     pub entries: Vec<RankEntry>,
     pub note: String,
+    /// 再現度の記録がなく、数えなかった判定の数。古い記録だけのときに「対象がない」と区別するために足した。
+    /// 古い保存データにはないので既定は 0。
+    #[serde(default)]
+    pub without_record: usize,
 }
 
 fn is_stand_in(s: &ServiceFidelity) -> bool {
@@ -69,79 +81,140 @@ fn needed(s: &ServiceFidelity) -> String {
             )
         }
         (_, Fidelity::Box) => {
-            let of = if s.aliases.is_empty() {
-                String::new()
+            if s.aliases.is_empty() {
+                format!(
+                    "{} の応答の形と、接続先の仕様。または本物の依存先につなげること",
+                    s.name
+                )
             } else {
-                format!("（依存先 {} の代わりの箱）", s.aliases.join("・"))
-            };
-            format!(
-                "{}{}の応答の形と、接続先の仕様。または本物の依存先につなげること",
-                s.name, of
-            )
+                format!(
+                    "{}（依存先 {} の代わりの箱）の応答の形と、接続先の仕様。または本物の依存先につなげること",
+                    s.name,
+                    s.aliases.join("、")
+                )
+            }
         }
         _ => format!(
-            "{} を本物（たとえば本物の S3）につないで確かめること。代用で確かめられない性質（保存データの暗号化、IAM など）は、本物でしか確かめられない",
+            "{} を本物（たとえば本物の S3）につないで確かめること。代用で確かめられない性質（保存データの暗号化、IAM など）は、代用では確かめられない",
             s.name
         ),
     }
 }
 
+#[derive(Default)]
+struct Acc {
+    service: Option<ServiceFidelity>,
+    direct: Vec<String>,
+    indirect: Vec<String>,
+    /// direct のうち、ほかの箱・代用も原因に含む条件の数。
+    direct_shared: usize,
+}
+
+fn label(name: &str, total: usize, a: &Acc, needed: &str) -> String {
+    let d = a.direct.len();
+    let i = a.indirect.len();
+    let mut out = String::new();
+    if d > 0 {
+        out.push_str(&format!(
+            "{name}が本物になれば、判定できない、または代用・箱を前提にした条件{total}件のうち、{name}を観測に使った{d}件から、{name}による前提が外れる"
+        ));
+        if a.direct_shared > 0 {
+            out.push_str(&format!(
+                "（うち{}件はほかの箱・代用も前提に含むので、前提が残る）",
+                a.direct_shared
+            ));
+        }
+        out.push_str("。それで判定できるようになるかは、試し直すまで分からない。");
+    } else {
+        out.push_str(&format!(
+            "判定できない、または代用・箱を前提にした条件{total}件のうち、{name}を観測に使った条件はない。"
+        ));
+    }
+    if i > 0 {
+        out.push_str(&format!(
+            "ほかに、{name}を試行の構成に含むだけの条件が{i}件あり、これらは{name}に依存した可能性があるだけである。"
+        ));
+    }
+    out.push_str(needed);
+    out.push('。');
+    out
+}
+
+/// 1つの試行の判定の結果を渡す。複数の試行を混ぜると、箱・代用の対応が試行ごとに違うので数えられない。
+/// 同じ id の判定が重ねて来たときは、最初の1回だけ数える。
+/// 同じ名前の箱・代用の記録が食い違うときは、最初に現れた記録を使う。
+/// 再現度の記録がない判定は数えず、`without_record` に数える。
 pub fn rank(results: &[CheckResult]) -> Ranking {
-    let note = "判定条件とその観測の経路上の箱・代用の対応（判定の再現度の記録）だけから数えた。条件の重要さの重みは付けていない。本物にしたときに判定できるようになるかは、試し直すまで分からない".to_string();
-    // 名前 -> (代表の記録, 条件の id, 原因が自分だけでない条件の数)
-    let mut map: BTreeMap<String, (ServiceFidelity, Vec<String>, usize)> = BTreeMap::new();
+    let note = "判定条件とその観測の経路上の箱・代用の対応（判定の再現度の記録）だけから数えた。条件の重要さの重みは付けていない。再現度の記録がない判定は数えていない。本物にしたときに判定できるようになるかは、試し直すまで分からない。".to_string();
+    let mut map: BTreeMap<String, Acc> = BTreeMap::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut total = 0;
+    let mut without_record = 0;
     for r in results {
+        if !seen.insert(r.id.as_str()) {
+            continue;
+        }
+        let Some(f) = &r.fidelity else {
+            without_record += 1;
+            continue;
+        };
         let cs = causes(r);
         if !is_target(r, &cs) {
             continue;
         }
         total += 1;
         for c in &cs {
-            let e = map
-                .entry(c.name.clone())
-                .or_insert_with(|| (c.clone(), Vec::new(), 0));
-            e.1.push(r.id.clone());
-            if cs.len() > 1 {
-                e.2 += 1;
+            let a = map.entry(c.name.clone()).or_default();
+            if a.service.is_none() {
+                a.service = Some(c.clone());
+            }
+            if f.observed.iter().any(|o| o.name == c.name) {
+                a.direct.push(r.id.clone());
+                if cs.len() > 1 {
+                    a.direct_shared += 1;
+                }
+            } else {
+                a.indirect.push(r.id.clone());
             }
         }
     }
     let mut entries: Vec<RankEntry> = map
-        .into_values()
-        .map(|(s, checks, others)| {
+        .into_iter()
+        .filter_map(|(name, a)| {
+            let s = a.service.clone()?;
             let needed = needed(&s);
-            let mut label = format!(
-                "{}が本物になれば、判定できない・代用や箱を前提にした条件{}件のうち{}件の、この依存による前提が外れる見込み。",
-                s.name,
-                total,
-                checks.len()
-            );
-            if others > 0 {
-                label.push_str(&format!(
-                    "うち{others}件は、ほかの箱・代用も前提に含むので、この依存だけでは前提が残る。"
-                ));
-            }
-            label.push_str(&needed);
-            RankEntry {
-                name: s.name,
+            let label = label(&name, total, &a, &needed);
+            let mut checks: Vec<String> =
+                a.direct.iter().chain(a.indirect.iter()).cloned().collect();
+            let order: BTreeMap<&str, usize> = results
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.id.as_str(), i))
+                .collect();
+            checks.sort_by_key(|id| order.get(id.as_str()).copied().unwrap_or(usize::MAX));
+            Some(RankEntry {
+                name,
                 fidelity: s.fidelity,
                 checks,
                 needed,
                 label,
-            }
+                direct: a.direct,
+                indirect: a.indirect,
+            })
         })
         .collect();
     entries.sort_by(|a, b| {
-        b.checks
+        b.direct
             .len()
-            .cmp(&a.checks.len())
+            .cmp(&a.direct.len())
+            .then_with(|| b.indirect.len().cmp(&a.indirect.len()))
             .then_with(|| a.name.cmp(&b.name))
     });
     Ranking {
         total,
         entries,
         note,
+        without_record,
     }
 }
 
@@ -154,12 +227,22 @@ mod tests {
         json!({"name": name, "fidelity": f, "origin": origin, "kind": "k", "detail": "d", "aliases": aliases})
     }
 
-    fn res(id: &str, obs: &str, summary: &str, observed: Vec<serde_json::Value>) -> CheckResult {
+    fn res_cfg(
+        id: &str,
+        obs: &str,
+        summary: &str,
+        observed: Vec<serde_json::Value>,
+        configuration: Vec<serde_json::Value>,
+    ) -> CheckResult {
         serde_json::from_value(json!({
             "id": id, "observed": obs, "detail": "",
-            "fidelity": {"summary": summary, "observed": observed, "configuration": [], "label": ""}
+            "fidelity": {"summary": summary, "observed": observed, "configuration": configuration, "label": ""}
         }))
         .expect("CheckResult")
+    }
+
+    fn res(id: &str, obs: &str, summary: &str, observed: Vec<serde_json::Value>) -> CheckResult {
+        res_cfg(id, obs, summary, observed, vec![])
     }
 
     fn lab() -> serde_json::Value {
@@ -172,50 +255,112 @@ mod tests {
         svc("s3", "substitute", "platform", &[])
     }
 
-    fn sample() -> Vec<CheckResult> {
+    /// `for_check` が出す形：観測していない箱・代用はすべて configuration に入る。
+    fn realistic() -> Vec<CheckResult> {
+        let others = |obs: &serde_json::Value| -> Vec<serde_json::Value> {
+            [lab(), bill(), s3()]
+                .into_iter()
+                .filter(|s| s["name"] != obs["name"])
+                .collect()
+        };
         vec![
-            res("a1", "not_observed", "box", vec![lab()]),
-            res("a2", "pass", "box", vec![lab()]),
-            res("a3", "fail", "box", vec![lab()]),
-            res("m1", "not_observed", "mixed", vec![lab(), bill()]),
-            res("b1", "pass", "box", vec![bill()]),
-            res("s1", "pass", "substitute", vec![s3()]),
+            res_cfg(
+                "a1",
+                "pass",
+                "through_configuration",
+                vec![],
+                vec![lab(), bill(), s3()],
+            ),
+            res_cfg("a2", "pass", "box", vec![lab()], others(&lab())),
+            res_cfg("a3", "fail", "box", vec![lab()], others(&lab())),
+            res_cfg("a4", "not_observed", "box", vec![lab()], others(&lab())),
+            res_cfg("b1", "pass", "box", vec![bill()], others(&bill())),
         ]
     }
 
     #[test]
-    fn ranks_by_count() {
-        let r = rank(&sample());
-        assert_eq!(r.total, 6);
+    fn ranks_direct_before_indirect() {
+        let r = rank(&realistic());
+        assert_eq!(r.total, 5);
         let names: Vec<_> = r.entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["lab-api", "billing-api", "s3"]);
-        assert_eq!(r.entries[0].checks, ["a1", "a2", "a3", "m1"]);
-        assert_eq!(r.entries[1].checks, ["m1", "b1"]);
-        assert_eq!(r.entries[2].checks, ["s1"]);
-        assert!(r.entries[0].label.contains("条件6件のうち4件"));
-        assert!(
-            r.entries[0]
-                .label
-                .contains("うち1件は、ほかの箱・代用も前提に含む")
-        );
-        assert!(!r.entries[2].label.contains("ほかの箱"));
-        assert!(r.entries[0].label.contains("見込み"));
+        assert_eq!(r.entries[0].direct, ["a2", "a3", "a4"]);
+        assert_eq!(r.entries[0].indirect, ["a1", "b1"]);
+        assert_eq!(r.entries[0].checks, ["a1", "a2", "a3", "a4", "b1"]);
+        assert_eq!(r.entries[1].direct, ["b1"]);
+        assert_eq!(r.entries[1].indirect, ["a1", "a2", "a3", "a4"]);
+        assert!(r.entries[2].direct.is_empty());
+        assert_eq!(r.entries[2].indirect.len(), 5);
+        let l = &r.entries[0].label;
+        assert!(l.contains("条件5件のうち、lab-apiを観測に使った3件から"));
+        assert!(l.contains("うち3件はほかの箱・代用も前提に含むので、前提が残る"));
+        assert!(l.contains("構成に含むだけの条件が2件あり"));
+        assert!(l.ends_with("。"));
+        assert!(!l.contains("見込み"));
+        assert!(r.entries[2].label.contains("観測に使った条件はない"));
         assert!(r.note.contains("重みは付けていない"));
+        assert!(r.note.contains("記録がない判定は数えていない"));
     }
 
     #[test]
-    fn tie_breaks_by_name() {
+    fn single_cause_has_no_shared_note() {
+        let r = rank(&[res("x", "pass", "box", vec![lab()])]);
+        assert_eq!(r.entries[0].direct, ["x"]);
+        assert!(!r.entries[0].label.contains("前提が残る"));
+        assert!(!r.entries[0].label.contains("構成に含むだけ"));
+    }
+
+    #[test]
+    fn tie_breaks_by_name_against_btree_order() {
+        // direct・indirect とも同数。名前の昇順（billing-api が先）を決め手にする。
         let rs = vec![
-            res("x", "pass", "box", vec![bill()]),
-            res("y", "pass", "box", vec![lab()]),
+            res("x", "pass", "box", vec![lab()]),
+            res("y", "pass", "box", vec![bill()]),
         ];
         let r = rank(&rs);
         assert_eq!(r.entries[0].name, "billing-api");
-        assert_eq!(r.entries[1].name, "lab-api");
+        // 逆順の入力でも同じ。
+        let rs2 = vec![
+            res("y", "pass", "box", vec![bill()]),
+            res("x", "pass", "box", vec![lab()]),
+        ];
+        assert_eq!(rank(&rs2).entries[0].name, "billing-api");
+        // s3 は名前順で最後だが、BTreeMap の順（billing-api, lab-api, s3）と逆になるよう zeta を使う。
+        let z = svc("zeta", "box", "platform", &[]);
+        let a = svc("alpha", "box", "platform", &[]);
+        let r = rank(&[
+            res("p", "pass", "box", vec![z]),
+            res("q", "pass", "box", vec![a]),
+        ]);
+        assert_eq!(r.entries[0].name, "alpha");
+        // direct が少なくても indirect が多ければ後ろにはならない（direct が先）。
+        let r = rank(&[
+            res_cfg("m", "pass", "box", vec![lab()], vec![s3()]),
+            res_cfg("n", "pass", "box", vec![bill()], vec![s3()]),
+            res_cfg("o", "pass", "box", vec![bill()], vec![s3()]),
+        ]);
+        assert_eq!(r.entries[0].name, "billing-api");
     }
 
     #[test]
-    fn ignores_non_causes() {
+    fn indirect_count_breaks_direct_tie() {
+        // direct は 0 件ずつ。indirect の多い方（s3）が、名前順で先の billing-api より前に来る。
+        let r = rank(&[
+            res_cfg("k1", "pass", "through_configuration", vec![], vec![s3()]),
+            res_cfg(
+                "k2",
+                "pass",
+                "through_configuration",
+                vec![],
+                vec![s3(), bill()],
+            ),
+        ]);
+        let names: Vec<_> = r.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["s3", "billing-api"]);
+    }
+
+    #[test]
+    fn ignores_non_causes_and_counts_without_record() {
         let old: CheckResult =
             serde_json::from_value(json!({"id": "o", "observed": "not_observed", "detail": ""}))
                 .unwrap();
@@ -235,19 +380,45 @@ mod tests {
                 "unspecified",
                 vec![svc("x", "unspecified", "unspecified", &[])],
             ),
-            res("ns", "not_observed", "no_service", vec![]),
         ];
         let r = rank(&rs);
         assert_eq!(r.total, 0);
         assert!(r.entries.is_empty());
+        assert_eq!(r.without_record, 1);
         assert!(!r.note.is_empty());
+    }
+
+    #[test]
+    fn not_observed_alone_makes_target() {
+        // summary が real でも、原因があり not_observed なら対象になる。
+        let mut r = res("z", "not_observed", "real", vec![lab()]);
+        r.fidelity.as_mut().unwrap().summary = Summary::Real;
+        assert_eq!(rank(&[r.clone()]).total, 1);
+        r.observed = Observed::Pass;
+        assert_eq!(rank(&[r]).total, 0);
+    }
+
+    #[test]
+    fn duplicate_ids_counted_once() {
+        let r = rank(&[
+            res("d", "pass", "box", vec![lab()]),
+            res("d", "pass", "box", vec![lab()]),
+        ]);
+        assert_eq!(r.total, 1);
+        assert_eq!(r.entries[0].checks, ["d"]);
     }
 
     #[test]
     fn needed_texts() {
         let rs = vec![
             res("a", "pass", "box", vec![lab()]),
-            res("b", "pass", "box", vec![svc("nb", "box", "platform", &[])]),
+            res(
+                "b",
+                "pass",
+                "box",
+                vec![svc("nb", "box", "platform", &["x.example", "y.example"])],
+            ),
+            res("b2", "pass", "box", vec![svc("nc", "box", "platform", &[])]),
             res("c", "pass", "box", vec![svc("db", "box", "declared", &[])]),
             res(
                 "d",
@@ -270,9 +441,10 @@ mod tests {
             get("lab-api"),
             "lab-api（依存先 lab.example の代わりの箱）の応答の形と、接続先の仕様。または本物の依存先につなげること"
         );
+        assert!(get("nb").contains("依存先 x.example、y.example の代わりの箱"));
         assert_eq!(
-            get("nb"),
-            "nbの応答の形と、接続先の仕様。または本物の依存先につなげること"
+            get("nc"),
+            "nc の応答の形と、接続先の仕様。または本物の依存先につなげること"
         );
         assert_eq!(
             get("db"),
@@ -283,24 +455,31 @@ mod tests {
             "レシピで代用と宣言した sx を、本物のサービスにすること"
         );
         assert!(get("s3").contains("本物の S3"));
+        assert!(get("s3").contains("代用では確かめられない"));
+        assert!(!get("s3").contains("本物でしか"));
     }
 
     #[test]
-    fn configuration_counts_and_dedups() {
-        let mut r = res("t", "pass", "through_configuration", vec![lab()]);
-        r.fidelity.as_mut().unwrap().configuration =
-            serde_json::from_value(json!([lab(), s3()])).unwrap();
-        let c = causes(&r);
-        assert_eq!(c.len(), 2);
-        assert_eq!(c[0].name, "lab-api");
-        assert_eq!(rank(&[r]).total, 1);
+    fn observed_comes_before_configuration_in_causes() {
+        let r = res_cfg("t", "pass", "box", vec![bill()], vec![lab(), bill(), s3()]);
+        let names: Vec<_> = causes(&r).into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["billing-api", "lab-api", "s3"]);
     }
 
     #[test]
-    fn serde_round_trip() {
-        let r = rank(&sample());
+    fn serde_round_trip_and_old_data() {
+        let r = rank(&realistic());
         let s = serde_json::to_string(&r).unwrap();
         let back: Ranking = serde_json::from_str(&s).unwrap();
         assert_eq!(r, back);
+        let mut v: serde_json::Value = serde_json::from_str(&s).unwrap();
+        v.as_object_mut().unwrap().remove("without_record");
+        for e in v["entries"].as_array_mut().unwrap() {
+            e.as_object_mut().unwrap().remove("direct");
+            e.as_object_mut().unwrap().remove("indirect");
+        }
+        let old: Ranking = serde_json::from_value(v).unwrap();
+        assert_eq!(old.without_record, 0);
+        assert!(old.entries[0].direct.is_empty());
     }
 }
