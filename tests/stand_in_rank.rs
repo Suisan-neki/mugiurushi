@@ -134,7 +134,7 @@ fn summary_ranking_matches_the_check_results() {
         .iter()
         .find(|e| e.name == "s3")
         .expect("代用の s3");
-    // 代用・箱がある構成では、どの判定も経路か構成を通して両方を前提にする。同数なので名前の順。
+    // どの判定も、経路か構成を通して両方を前提にする。並びは経路上で使った条件の数の順。
     let all = ["c-store", "c-box", "c-text", "c-store-2"];
     let mail = ranking
         .entries
@@ -143,8 +143,14 @@ fn summary_ranking_matches_the_check_results() {
         .unwrap();
     assert_eq!(s3_entry.checks, all);
     assert_eq!(mail.checks, all);
+    // 経路上で使った条件と、構成に含むだけの条件は分けて数え、合わせると checks になる。
+    for e in &ranking.entries {
+        assert_eq!(e.direct.len() + e.indirect.len(), e.checks.len());
+    }
+    assert_eq!(s3_entry.direct, ["c-store", "c-store-2"]);
+    assert_eq!(mail.direct, ["c-box"]);
     let names: Vec<_> = ranking.entries.iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, ["mailbox", "s3"]);
+    assert_eq!(names, ["s3", "mailbox"]);
     assert_eq!(ranking.total, 4);
     // JSON に出て、読み直せる。
     let v = serde_json::to_value(&summary).unwrap();
@@ -168,18 +174,28 @@ fn old_records_without_fidelity_have_no_ranking() {
 }
 
 #[test]
-fn ranking_orders_by_the_number_of_checks_then_name() {
-    let mut rs = results(true);
-    // c-store-2 の原因を s3 だけにすると、s3 が4件、mailbox が3件になる。
-    rs[3].fidelity.as_mut().unwrap().configuration.clear();
-    let summary = summarize(&trace(&rs), &[]).unwrap();
-    let ranking = summary.stand_in_ranking.unwrap();
-    assert_eq!(ranking.total, 4);
-    let got: Vec<(&str, usize)> = ranking
+fn ranking_orders_by_direct_then_indirect_then_name() {
+    let rs = results(true);
+    let ranking = stand_in_rank::rank(&rs);
+    let got: Vec<(&str, usize, usize)> = ranking
         .entries
         .iter()
-        .map(|e| (e.name.as_str(), e.checks.len()))
+        .map(|e| (e.name.as_str(), e.direct.len(), e.indirect.len()))
         .collect();
-    assert_eq!(got, [("s3", 4), ("mailbox", 3)]);
-    assert!(!ranking.entries[1].checks.contains(&"c-store-2".to_string()));
+    assert_eq!(got, [("s3", 2, 2), ("mailbox", 1, 3)]);
+    // c-store-2 の原因を s3 だけにすると、mailbox の構成だけの条件が1件減る。
+    let mut rs = rs;
+    rs[3].fidelity.as_mut().unwrap().configuration.clear();
+    let ranking = summarize(&trace(&rs), &[])
+        .unwrap()
+        .stand_in_ranking
+        .unwrap();
+    let got: Vec<(&str, usize, usize)> = ranking
+        .entries
+        .iter()
+        .map(|e| (e.name.as_str(), e.direct.len(), e.indirect.len()))
+        .collect();
+    assert_eq!(got, [("s3", 2, 2), ("mailbox", 1, 2)]);
+    assert_eq!(ranking.total, 4);
+    assert_eq!(ranking.without_record, 0);
 }

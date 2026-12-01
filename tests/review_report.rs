@@ -264,14 +264,19 @@ fn ranking_reaches_json_and_html_through_build_and_is_escaped() {
     assert_eq!(ranking["entries"][0]["name"], "mailbox");
     assert_eq!(ranking["entries"][1]["name"], "store");
     assert_eq!(
-        ranking["entries"][0]["checks"],
+        ranking["entries"][0]["direct"],
         serde_json::json!(["a", "b", "c"])
     );
+    assert_eq!(ranking["entries"][0]["indirect"], serde_json::json!([]));
+    assert_eq!(ranking["entries"][1]["direct"], serde_json::json!(["a"]));
 
     let html = review_report::html(&report).unwrap();
     assert!(html.contains("箱と代用の並び（本物になれば前提が外れる条件の数の順）"));
     assert!(html.contains("&lt;i&gt;mail&lt;/i&gt;&amp;co"));
-    assert!(html.contains("対象の条件：a、b、c"));
+    assert!(
+        html.contains("観測の経路上で使った条件：3件（a、b、c）。構成に含むだけの条件：0件（）")
+    );
+    assert!(html.contains("観測の経路上で使った条件：1件（a）"));
     assert!(html.contains(&format!(
         "mailbox（箱）：{}",
         mugiurushi_escape(&expected.entries[0].label)

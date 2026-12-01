@@ -522,13 +522,22 @@ pub fn html(report: &Report) -> io::Result<String> {
                         ranking.total,
                         escape(&ranking.note)
                     ));
+                    if ranking.without_record > 0 {
+                        out.push_str(&format!(
+                            "再現度の記録がなく数えなかった判定：{}件。",
+                            ranking.without_record
+                        ));
+                    }
                     for entry in &ranking.entries {
                         out.push_str(&format!(
-                            "<li>{}（{}）：{}。対象の条件：{}</li>",
+                            "<li>{}（{}）：{}。観測の経路上で使った条件：{}件（{}）。構成に含むだけの条件：{}件（{}）</li>",
                             escape(&entry.name),
                             fidelity_word(entry.fidelity),
                             escape(&entry.label),
-                            escape(&entry.checks.join("、"))
+                            entry.direct.len(),
+                            escape(&entry.direct.join("、")),
+                            entry.indirect.len(),
+                            escape(&entry.indirect.join("、"))
                         ));
                     }
                     out.push_str("</ol></li>");
