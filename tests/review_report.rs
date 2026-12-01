@@ -248,8 +248,8 @@ fn ranking_reaches_json_and_html_through_build_and_is_escaped() {
     let store = stand_in("store", "substitute", &[]);
     let results = vec![
         result_json("a", "pass", &[hostile.clone(), store.clone()]),
-        result_json("b", "not_observed", &[hostile.clone()]),
-        result_json("c", "pass", &[hostile.clone()]),
+        result_json("b", "not_observed", std::slice::from_ref(&hostile)),
+        result_json("c", "pass", std::slice::from_ref(&hostile)),
     ];
     // 期待する並びは、判定の結果の集計（stand_in_rank::rank）と一致する。
     let parsed: Vec<mugiurushi::trial::CheckResult> =
