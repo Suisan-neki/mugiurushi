@@ -1511,6 +1511,18 @@ function fidelityCell(i) {
     badge ? h('strong', {}, `【${badge}】`) : null,
     i.fidelity ? h('span', { class: through ? 'ref-unverified' : '' }, badge ? ' ' : '', i.fidelity) : (badge ? null : '記録なし'));
 }
+// 箱と代用の並び（#260）。docs/review_report の節と言い回しをそろえる。値は文字列として出す。
+const FIDELITY_WORD = { real: '本物', substitute: '代用', box: '箱', unspecified: '指定なし' };
+function standInRanking(r) {
+  if (!r) return null;
+  const ids = (/** @type {any} */ l) => (l || []).join('、');
+  return h('section', { 'data-stand-in-ranking': '' },
+    h('h5', {}, '箱と代用の並び（本物になれば前提が外れる条件の数の順）'),
+    h('p', {}, `対象の条件${r.total}件。`, r.note),
+    r.without_record > 0 ? h('p', { class: 'note' }, `再現度の記録がなく数えなかった判定：${r.without_record}件。`) : null,
+    h('ol', {}, (r.entries || []).map((/** @type {any} */ x) => h('li', { 'data-stand-in': x.name },
+      `${x.name}（${FIDELITY_WORD[x.fidelity] || x.fidelity}）：${x.label}。観測の経路上で使った条件：${(x.direct || []).length}件（${ids(x.direct)}）。構成に含むだけの条件：${(x.indirect || []).length}件（${ids(x.indirect)}）`))));
+}
 function evidenceCard(check, v, e) {
   const s = v.summary;
   const comments = state.view.workspace.statements.filter(x => x.evidence_id === v.id);
@@ -1534,6 +1546,7 @@ function evidenceCard(check, v, e) {
         h('table', { class: 'dads-table__table', 'data-cell-border': 'bottom' },
           h('thead', {}, h('tr', {}, ['確認する範囲', '期待する結果', '観測した結果', '記録の取得元', '再現度', '詳細'].map(t => h('th', { class: 'dads-table__col-header', scope: 'col' }, t)))),
           h('tbody', {}, s.items.map(i => h('tr', {}, h('td', {}, i.scope), h('td', {}, i.expected), h('td', { class: 'observed', 'data-observed': i.observed || 'not_observed' }, OBSERVED[i.observed] || '？ 記録がない'), h('td', {}, i.source), fidelityCell(i), h('td', {}, i.detail)))))),
+      standInRanking(s.stand_in_ranking),
       s.state ? h('p', {}, h('strong', {}, '保存先の読み出し（麦漆）: '), s.state.detail, s.state.excerpt ? h('pre', { class: 'output' }, s.state.excerpt) : null) : null)
       : h('p', { class: 'note' }, 'この試行は判定条件の表がない形式です。技術的な詳細を確認してください。'),
     browserEvidence(trace),
