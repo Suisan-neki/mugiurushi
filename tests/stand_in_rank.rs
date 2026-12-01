@@ -126,8 +126,8 @@ fn summary_ranking_matches_the_check_results() {
     let summary = summarize(&trace(&rs), &[]).unwrap();
     let ranking = summary.stand_in_ranking.clone().expect("並びがある");
     assert_eq!(ranking, expected);
-    // 件数の多い順（同数は名前の順）。
-    let counts: Vec<usize> = ranking.entries.iter().map(|e| e.checks.len()).collect();
+    // 経路上で使った条件の数の多い順。
+    let counts: Vec<usize> = ranking.entries.iter().map(|e| e.direct.len()).collect();
     assert!(counts.windows(2).all(|w| w[0] >= w[1]), "{counts:?}");
     let s3_entry = ranking
         .entries

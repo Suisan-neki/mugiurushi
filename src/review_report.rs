@@ -518,7 +518,7 @@ pub fn html(report: &Report) -> io::Result<String> {
                 }
                 if let Some(ranking) = &reference.stand_in_ranking {
                     out.push_str(&format!(
-                        "<li><strong>箱と代用の並び（本物になれば前提が外れる条件の数の順）</strong>：対象の条件{}件。{}<ol>",
+                        "<li><strong>箱と代用の並び（本物になれば前提が外れる条件の数の順）</strong>：対象の条件{}件。{}",
                         ranking.total,
                         escape(&ranking.note)
                     ));
@@ -528,16 +528,30 @@ pub fn html(report: &Report) -> io::Result<String> {
                             ranking.without_record
                         ));
                     }
+                    out.push_str("<ol>");
                     for entry in &ranking.entries {
+                        // label は「。」で終わる。0件の項目は出さない。
+                        let mut counts = String::new();
+                        if !entry.direct.is_empty() {
+                            counts.push_str(&format!(
+                                "観測の経路上で使った条件：{}件（{}）。",
+                                entry.direct.len(),
+                                escape(&entry.direct.join("、"))
+                            ));
+                        }
+                        if !entry.indirect.is_empty() {
+                            counts.push_str(&format!(
+                                "構成に含むだけの条件：{}件（{}）。",
+                                entry.indirect.len(),
+                                escape(&entry.indirect.join("、"))
+                            ));
+                        }
                         out.push_str(&format!(
-                            "<li>{}（{}）：{}。観測の経路上で使った条件：{}件（{}）。構成に含むだけの条件：{}件（{}）</li>",
+                            "<li>{}（{}）：{}{}</li>",
                             escape(&entry.name),
                             fidelity_word(entry.fidelity),
                             escape(&entry.label),
-                            entry.direct.len(),
-                            escape(&entry.direct.join("、")),
-                            entry.indirect.len(),
-                            escape(&entry.indirect.join("、"))
+                            counts
                         ));
                     }
                     out.push_str("</ol></li>");
