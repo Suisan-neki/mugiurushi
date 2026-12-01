@@ -41,7 +41,11 @@ export async function verifyResultObservations(page, { url, baseView, recipe, ch
       { scope: 'f-mixed', expected: 'a', observed: 'satisfied', source: 's', detail: 'd', fidelity: 'mysql は代用、payment は箱', fidelity_summary: 'mixed' },
       { scope: 'f-config', expected: 'a', observed: 'satisfied', source: 's', detail: 'd', fidelity: '構成に代用を含む', fidelity_summary: 'through_configuration' },
       { scope: 'f-none', expected: 'a', observed: 'satisfied', source: 's', detail: 'd', fidelity: '' },
-    ] },
+    ],
+    stand_in_ranking: { total: 7, note: '合成の注記。並びは前提が外れる条件の数の順で、判定の結果ではない。', without_record: 2, entries: [
+      { name: '<i>mysql</i>', fidelity: 'substitute', checks: ['f-substitute', 'f-mixed', 'f-config'], direct: ['f-substitute', 'f-mixed'], indirect: ['f-config'], needed: '本物にして再実行する（合成）', label: '代用のため、本物では前提が外れる条件がある（合成）。' },
+      { name: 'payment', fidelity: 'box', checks: ['f-box'], direct: [], indirect: ['f-box'], needed: '中身を確かめる（合成）', label: '箱のため、中身は確かめていない（合成）。' },
+    ] } },
   };
   raw.execution.recipe.browser.database.find(q => q.id === 'soap-subjective').before_actions = true;
   const workspaceCheck = caseView.workspace.checks.find(item => item.id === checkId);
@@ -139,6 +143,16 @@ export async function verifyResultObservations(page, { url, baseView, recipe, ch
       assert.match(await fidelityRow(scope).innerText(), pattern, scope);
     }
     assert.equal(await card.locator('td[data-fidelity] img').count(), 0, 'サービスの名前をHTMLとして実行しない');
+    // 箱と代用の並び。名前はHTMLとして解釈しない。
+    const ranking = card.locator('[data-stand-in-ranking]');
+    assert.match(await ranking.innerText(), /対象の条件7件。合成の注記/);
+    assert.match(await ranking.innerText(), /数えなかった判定：2件/);
+    const first = await ranking.locator('[data-stand-in]').first().innerText(), second = await ranking.locator('[data-stand-in]').nth(1).innerText();
+    assert.match(first, /<i>mysql<\/i>（代用）：代用のため、本物では前提が外れる条件がある（合成）。観測の経路上で使った条件：2件（f-substitute、f-mixed）。構成に含むだけの条件：1件（f-config）。/);
+    assert.match(second, /payment（箱）：箱のため、中身は確かめていない（合成）。構成に含むだけの条件：1件（f-box）。/);
+    assert.doesNotMatch(second, /観測の経路上で使った条件/, '0件の部分は出さない');
+    assert.doesNotMatch(await ranking.innerText(), /。。|（）/, '句点を重ねず、空の括弧を出さない');
+    assert.equal(await ranking.locator('i').count(), 0, '名前をタグとして解釈しない');
     assert.match(await page.locator('[data-result-questions]').innerText(), /想定した保存先はどこか/);
     assert.doesNotMatch(await page.locator('[data-result-questions]').innerText(), /回答済みの質問/);
     assert.match(await browserEvidence.innerText(), /mysql \/ openemr \/ form_soap/);
@@ -219,6 +233,8 @@ export async function verifyResultObservations(page, { url, baseView, recipe, ch
     assert.doesNotMatch(await browserEvidence.innerText(), /読み取りが正常終了した/, '旧記録の欠落を成功として表示しない');
     raw.execution.recipe.trial.recovery = { ready_timeout_ms: 1000 }; await reload();
     assert.match(await recovery.innerText(), /復旧結果は記録されていません/);
+    delete evidence.summary.stand_in_ranking; await reload();
+    assert.equal(await card.locator('[data-stand-in-ranking]').count(), 0, '並びがない結果では出さない');
     delete raw.execution;
     await reload();
     assert.equal(await browserEvidence.count(), 0);
