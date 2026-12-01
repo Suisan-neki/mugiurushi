@@ -199,3 +199,25 @@ fn ranking_orders_by_direct_then_indirect_then_name() {
     assert_eq!(ranking.total, 4);
     assert_eq!(ranking.without_record, 0);
 }
+
+#[test]
+fn duplicate_ids_use_the_first_result_and_missing_records_are_counted() {
+    let mut rs = results(true);
+    let first_total = stand_in_rank::rank(&rs).total;
+    // 同じ id が重なったら最初の判定だけを使う。後の判定は、記録が無くても数えない。
+    let mut dup = rs[0].clone();
+    dup.fidelity = None;
+    rs.push(dup);
+    let r = stand_in_rank::rank(&rs);
+    assert_eq!(r.total, first_total);
+    assert_eq!(r.without_record, 0);
+    // 再現度の記録が無い判定（コンテナを使わない試行を含む）は without_record に数える。
+    let none: CheckResult = serde_json::from_value(
+        serde_json::json!({"id": "c-old", "observed": "pass", "detail": "x"}),
+    )
+    .unwrap();
+    rs.push(none);
+    let r = stand_in_rank::rank(&rs);
+    assert_eq!(r.total, first_total);
+    assert_eq!(r.without_record, 1);
+}
