@@ -1,0 +1,181 @@
+//! 箱と代用の並び（#260）が、判定の結果の集計と一致することを確かめる。Docker は使わない。架空のデータ。
+use mugiurushi::{
+    boxes::BoxSpec,
+    container::*,
+    execution::*,
+    fidelity::{self, Declared, Fidelity},
+    stand_in_rank,
+    substitute::{Substitute, SubstituteKind},
+    trial::*,
+};
+
+const IMAGE: &str =
+    "example/app@sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+fn s3() -> Substitute {
+    Substitute {
+        kind: SubstituteKind::S3,
+        service: "s3".into(),
+        buckets: vec!["uploads".into()],
+    }
+}
+
+fn mailbox() -> BoxSpec {
+    serde_json::from_value(serde_json::json!({
+        "name": "mailbox", "aliases": ["mail.example.test"], "protocol": "http"
+    }))
+    .unwrap()
+}
+
+fn check(id: &str, method: &str, expect: &str) -> serde_json::Value {
+    serde_json::json!({"id": id, "scope": "保存", "method": method, "expect": expect, "text": "synthetic"})
+}
+
+fn checks() -> Vec<serde_json::Value> {
+    vec![
+        check("c-store", "object_storage", "nonzero"),
+        check("c-box", "box_received", "contains"),
+        check("c-text", "browser_text", "contains"),
+        check("c-store-2", "object_storage", "nonzero"),
+    ]
+}
+
+fn phase() -> ContainerPhase {
+    let declared = [Declared {
+        name: "app",
+        role: ServiceRole::App,
+        fidelity: Some(Fidelity::Real),
+    }];
+    let services = fidelity::services(&declared, &[s3()], &[mailbox()]);
+    serde_json::from_value(serde_json::json!({
+        "engine": "docker", "network": "eel-test", "volumes": [], "services": [], "leftovers": [],
+        "database_query": null, "http": null, "detail": "", "fidelity": services
+    }))
+    .unwrap()
+}
+
+fn results(with_fidelity: bool) -> Vec<CheckResult> {
+    let spec: TrialSpec = serde_json::from_value(
+        serde_json::json!({"schema_version": 1, "fault": "normal", "checks": checks()}),
+    )
+    .unwrap();
+    let p = phase();
+    let mut out = evaluate(
+        &spec,
+        "",
+        &Outputs {
+            exit_code: Some(0),
+            completed: true,
+            stdout: "",
+            stderr: "",
+            readback: None,
+            state: None,
+            state_text: None,
+            server: None,
+            containers: Some(&p),
+        },
+    );
+    if with_fidelity {
+        let declared = ContainerSpec {
+            services: vec![],
+            egress: Egress::default(),
+            substitutes: vec![s3()],
+            boxes: vec![mailbox()],
+            relay: None,
+        };
+        attach_fidelity(&mut out, &spec, &p, &declared);
+    }
+    out
+}
+
+fn trace(results: &[CheckResult]) -> ExecutionTrace {
+    let recipe = serde_json::json!({
+        "schema_version": 1, "check_id": "upload",
+        "source": {"repository": "example/uploads", "commit": "0".repeat(40), "path": "app.py", "line": 1, "end_line": 1},
+        "runtime": "http", "entrypoint": "/", "input": {},
+        "criterion": {"assertion": "eel.trial", "subject": "upload"},
+        "timeout_ms": 30000,
+        "trial": {"schema_version": 1, "fault": "normal", "checks": checks()},
+        "containers": {"services": [{
+            "name": "app", "image": IMAGE, "role": "app", "expose": 8080,
+            "ready": {"tcp": null}, "ready_timeout_ms": 20000, "fidelity": "real"
+        }], "substitutes": [{"kind": "s3", "service": "s3", "buckets": ["uploads"]}],
+            "boxes": [{"name": "mailbox", "aliases": ["mail.example.test"], "protocol": "http"}]},
+        "http": {"service": "app", "method": "POST", "path": "/notes"}
+    });
+    serde_json::from_value(serde_json::json!({
+        "schema_version": 1,
+        "correlation": {"run_id": "r", "record_id": "rec", "attempt_id": "a"},
+        "recipe": recipe, "tree": "t", "files": [], "runtime_path": "", "runtime_version": "",
+        "exit_code": 0, "timed_out": false, "output_limit": false, "snapshot_unchanged": true,
+        "observations": [], "diagnostics": [], "mode": "pinned_execution",
+        "stdout_excerpt": "", "stderr_excerpt": "",
+        "trial": {
+            "test_value": "v", "fault": "normal", "fault_applied": "", "fault_effective": true,
+            "readback": null, "state": null, "results": results
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn summary_ranking_matches_the_check_results() {
+    let rs = results(true);
+    let expected = stand_in_rank::rank(&rs);
+    assert!(expected.total >= 2, "{expected:?}");
+    let summary = summarize(&trace(&rs), &[]).unwrap();
+    let ranking = summary.stand_in_ranking.clone().expect("並びがある");
+    assert_eq!(ranking, expected);
+    // 件数の多い順（同数は名前の順）。
+    let counts: Vec<usize> = ranking.entries.iter().map(|e| e.checks.len()).collect();
+    assert!(counts.windows(2).all(|w| w[0] >= w[1]), "{counts:?}");
+    let s3_entry = ranking
+        .entries
+        .iter()
+        .find(|e| e.name == "s3")
+        .expect("代用の s3");
+    // 代用・箱がある構成では、どの判定も経路か構成を通して両方を前提にする。同数なので名前の順。
+    let all = ["c-store", "c-box", "c-text", "c-store-2"];
+    let mail = ranking.entries.iter().find(|e| e.name == "mailbox").unwrap();
+    assert_eq!(s3_entry.checks, all);
+    assert_eq!(mail.checks, all);
+    let names: Vec<_> = ranking.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["mailbox", "s3"]);
+    assert_eq!(ranking.total, 4);
+    // JSON に出て、読み直せる。
+    let v = serde_json::to_value(&summary).unwrap();
+    let back: Summary = serde_json::from_value(v).unwrap();
+    assert_eq!(back.stand_in_ranking, Some(expected));
+}
+
+#[test]
+fn old_records_without_fidelity_have_no_ranking() {
+    let rs = results(false);
+    assert!(rs.iter().all(|r| r.fidelity.is_none()));
+    let summary = summarize(&trace(&rs), &[]).unwrap();
+    assert!(summary.stand_in_ranking.is_none());
+    let v = serde_json::to_value(&summary).unwrap();
+    assert!(v.get("stand_in_ranking").is_none());
+    // 項目のない古い要約の JSON も読める。
+    let mut old = v;
+    old.as_object_mut().unwrap().remove("stand_in_ranking");
+    let back: Summary = serde_json::from_value(old).unwrap();
+    assert!(back.stand_in_ranking.is_none());
+}
+
+#[test]
+fn ranking_orders_by_the_number_of_checks_then_name() {
+    let mut rs = results(true);
+    // c-store-2 の原因を s3 だけにすると、s3 が4件、mailbox が3件になる。
+    rs[3].fidelity.as_mut().unwrap().configuration.clear();
+    let summary = summarize(&trace(&rs), &[]).unwrap();
+    let ranking = summary.stand_in_ranking.unwrap();
+    assert_eq!(ranking.total, 4);
+    let got: Vec<(&str, usize)> = ranking
+        .entries
+        .iter()
+        .map(|e| (e.name.as_str(), e.checks.len()))
+        .collect();
+    assert_eq!(got, [("s3", 4), ("mailbox", 3)]);
+    assert!(!ranking.entries[1].checks.contains(&"c-store-2".to_string()));
+}
