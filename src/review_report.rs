@@ -77,6 +77,9 @@ pub struct EvidenceReference {
     /// サービスごとの再現度（根拠ごとに1回）。古い記録・コンテナを使わない試行にはない。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub services: Vec<crate::fidelity::ServiceFidelity>,
+    /// 箱と代用の並び（#260）。対象の条件がない・古い記録にはない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand_in_ranking: Option<crate::stand_in_rank::Ranking>,
     pub kind: &'static str,
     pub scope: String,
 }
@@ -209,6 +212,12 @@ pub fn build(workspace: Workspace) -> io::Result<Report> {
                         .and_then(|v| v.summary.as_ref())
                         .and_then(|s| s.containers.as_ref())
                         .map_or_else(Vec::new, |c| c.fidelity.clone()),
+                    stand_in_ranking: current
+                        .evidence
+                        .iter()
+                        .find(|v| v.id == e.id)
+                        .and_then(|v| v.summary.as_ref())
+                        .and_then(|s| s.stand_in_ranking.clone()),
                     kind: if e.reported.is_some() {
                         "外部からの報告。基盤による実行・独立検証ではない"
                     } else if e.execution.is_some() {
@@ -506,6 +515,46 @@ pub fn html(report: &Report) -> io::Result<String> {
                         origin_word(service.origin),
                         escape(&service.detail)
                     ));
+                }
+                if let Some(ranking) = &reference.stand_in_ranking {
+                    out.push_str(&format!(
+                        "<li><strong>箱と代用の並び（本物になれば前提が外れる条件の数の順）</strong>：対象の条件{}件。{}",
+                        ranking.total,
+                        escape(&ranking.note)
+                    ));
+                    if ranking.without_record > 0 {
+                        out.push_str(&format!(
+                            "再現度の記録がなく数えなかった判定：{}件。",
+                            ranking.without_record
+                        ));
+                    }
+                    out.push_str("<ol>");
+                    for entry in &ranking.entries {
+                        // label は「。」で終わる。0件の項目は出さない。
+                        let mut counts = String::new();
+                        if !entry.direct.is_empty() {
+                            counts.push_str(&format!(
+                                "観測の経路上で使った条件：{}件（{}）。",
+                                entry.direct.len(),
+                                escape(&entry.direct.join("、"))
+                            ));
+                        }
+                        if !entry.indirect.is_empty() {
+                            counts.push_str(&format!(
+                                "構成に含むだけの条件：{}件（{}）。",
+                                entry.indirect.len(),
+                                escape(&entry.indirect.join("、"))
+                            ));
+                        }
+                        out.push_str(&format!(
+                            "<li>{}（{}）：{}{}</li>",
+                            escape(&entry.name),
+                            fidelity_word(entry.fidelity),
+                            escape(&entry.label),
+                            counts
+                        ));
+                    }
+                    out.push_str("</ol></li>");
                 }
                 if let Some(source) = &reference.source {
                     out.push_str(&format!(
