@@ -33,7 +33,8 @@ pub struct Ranking {
     pub total: usize,
     pub entries: Vec<RankEntry>,
     pub note: String,
-    /// 再現度の記録がなく、数えなかった判定の数。古い記録だけのときに「対象がない」と区別するために足した。
+    /// 再現度の記録がなく、数えなかった判定の数。古い記録のほか、コンテナを使わない試行の判定も含む
+    /// （再現度の記録はコンテナを使う試行にしかない）。古い記録だけのときに「対象がない」と区別するために足した。
     /// 古い保存データにはないので既定は 0。
     #[serde(default)]
     pub without_record: usize,
@@ -95,7 +96,7 @@ fn needed(s: &ServiceFidelity) -> String {
             }
         }
         _ => format!(
-            "{} を本物（たとえば本物の S3）につないで確かめること。代用で確かめられない性質（保存データの暗号化、IAM など）は、代用では確かめられない",
+            "{} を本物（たとえば本物の S3）につないで確かめること。保存データの暗号化や IAM などは、代用での判定には含まれていない",
             s.name
         ),
     }
@@ -106,7 +107,7 @@ struct Acc {
     service: Option<ServiceFidelity>,
     direct: Vec<String>,
     indirect: Vec<String>,
-    /// direct のうち、ほかの箱・代用も原因に含む条件の数。
+    /// direct のうち、観測の経路上（observed）にほかの箱・代用もある条件の数。configuration にだけある分は数えない。
     direct_shared: usize,
 }
 
@@ -141,11 +142,16 @@ fn label(name: &str, total: usize, a: &Acc, needed: &str) -> String {
 }
 
 /// 1つの試行の判定の結果を渡す。複数の試行を混ぜると、箱・代用の対応が試行ごとに違うので数えられない。
-/// 同じ id の判定が重ねて来たときは、最初の1回だけ数える。
+/// 同じ id の判定が重ねて来たときは、最初に現れた1回だけを使い、順序も最初の位置にする。
+/// 最初の判定に再現度の記録がなく後の判定にある場合も、最初の判定を使う（`without_record` に数える）。
 /// 同じ名前の箱・代用の記録が食い違うときは、最初に現れた記録を使う。
-/// 再現度の記録がない判定は数えず、`without_record` に数える。
+/// 再現度の記録がない判定は数えず、`without_record` に数える（古い記録と、コンテナを使わない試行の判定）。
 pub fn rank(results: &[CheckResult]) -> Ranking {
-    let note = "判定条件とその観測の経路上の箱・代用の対応（判定の再現度の記録）だけから数えた。条件の重要さの重みは付けていない。再現度の記録がない判定は数えていない。本物にしたときに判定できるようになるかは、試し直すまで分からない。".to_string();
+    let note = "判定条件とその観測の経路上の箱・代用の対応（判定の再現度の記録）だけから数えた。条件の重要さの重みは付けていない。再現度の記録がない判定（古い記録、コンテナを使わない試行）は数えていない。本物にしたときに判定できるようになるかは、試し直すまで分からない。".to_string();
+    let mut order: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, r) in results.iter().enumerate() {
+        order.entry(r.id.as_str()).or_insert(i);
+    }
     let mut map: BTreeMap<String, Acc> = BTreeMap::new();
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut total = 0;
@@ -159,6 +165,15 @@ pub fn rank(results: &[CheckResult]) -> Ranking {
             continue;
         };
         let cs = causes(r);
+        let mut observed_names: Vec<&str> = f
+            .observed
+            .iter()
+            .filter(|s| is_stand_in(s))
+            .map(|s| s.name.as_str())
+            .collect();
+        observed_names.sort_unstable();
+        observed_names.dedup();
+        let observed_stand_ins = observed_names.len();
         if !is_target(r, &cs) {
             continue;
         }
@@ -170,7 +185,7 @@ pub fn rank(results: &[CheckResult]) -> Ranking {
             }
             if f.observed.iter().any(|o| o.name == c.name) {
                 a.direct.push(r.id.clone());
-                if cs.len() > 1 {
+                if observed_stand_ins > 1 {
                     a.direct_shared += 1;
                 }
             } else {
@@ -186,11 +201,6 @@ pub fn rank(results: &[CheckResult]) -> Ranking {
             let label = label(&name, total, &a, &needed);
             let mut checks: Vec<String> =
                 a.direct.iter().chain(a.indirect.iter()).cloned().collect();
-            let order: BTreeMap<&str, usize> = results
-                .iter()
-                .enumerate()
-                .map(|(i, r)| (r.id.as_str(), i))
-                .collect();
             checks.sort_by_key(|id| order.get(id.as_str()).copied().unwrap_or(usize::MAX));
             Some(RankEntry {
                 name,
@@ -293,13 +303,31 @@ mod tests {
         assert_eq!(r.entries[2].indirect.len(), 5);
         let l = &r.entries[0].label;
         assert!(l.contains("条件5件のうち、lab-apiを観測に使った3件から"));
-        assert!(l.contains("うち3件はほかの箱・代用も前提に含むので、前提が残る"));
+        assert!(!l.contains("前提が残る"));
         assert!(l.contains("構成に含むだけの条件が2件あり"));
         assert!(l.ends_with("。"));
         assert!(!l.contains("見込み"));
         assert!(r.entries[2].label.contains("観測に使った条件はない"));
         assert!(r.note.contains("重みは付けていない"));
-        assert!(r.note.contains("記録がない判定は数えていない"));
+        assert!(
+            r.note
+                .contains("記録がない判定（古い記録、コンテナを使わない試行）は数えていない")
+        );
+    }
+
+    #[test]
+    fn shared_count_uses_observed_only() {
+        let r = rank(&[
+            res_cfg("p", "pass", "mixed", vec![lab(), bill()], vec![]),
+            res_cfg("q", "pass", "box", vec![lab()], vec![bill()]),
+        ]);
+        let e = &r.entries[0];
+        assert_eq!(e.name, "lab-api");
+        assert!(e.label.contains("観測に使った2件から"));
+        assert!(
+            e.label
+                .contains("うち1件はほかの箱・代用も前提に含むので、前提が残る")
+        );
     }
 
     #[test]
@@ -311,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn tie_breaks_by_name_against_btree_order() {
+    fn order_is_deterministic_for_ties() {
         // direct・indirect とも同数。名前の昇順（billing-api が先）を決め手にする。
         let rs = vec![
             res("x", "pass", "box", vec![lab()]),
@@ -325,7 +353,8 @@ mod tests {
             res("x", "pass", "box", vec![lab()]),
         ];
         assert_eq!(rank(&rs2).entries[0].name, "billing-api");
-        // s3 は名前順で最後だが、BTreeMap の順（billing-api, lab-api, s3）と逆になるよう zeta を使う。
+        // 集計の BTreeMap が名前の昇順なので、名前での比較を外しても結果は変わらない。
+        // この試験は、同数のときの順序が入力の順に左右されないことを確かめる。
         let z = svc("zeta", "box", "platform", &[]);
         let a = svc("alpha", "box", "platform", &[]);
         let r = rank(&[
@@ -409,6 +438,17 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_ids_keep_first_position() {
+        let r = rank(&[
+            res("d", "pass", "box", vec![lab()]),
+            res("e", "pass", "box", vec![lab()]),
+            res("d", "pass", "box", vec![lab()]),
+        ]);
+        assert_eq!(r.entries[0].checks, ["d", "e"]);
+        assert_eq!(r.total, 2);
+    }
+
+    #[test]
     fn needed_texts() {
         let rs = vec![
             res("a", "pass", "box", vec![lab()]),
@@ -455,7 +495,7 @@ mod tests {
             "レシピで代用と宣言した sx を、本物のサービスにすること"
         );
         assert!(get("s3").contains("本物の S3"));
-        assert!(get("s3").contains("代用では確かめられない"));
+        assert!(get("s3").contains("代用での判定には含まれていない"));
         assert!(!get("s3").contains("本物でしか"));
     }
 
