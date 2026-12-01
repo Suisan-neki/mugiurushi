@@ -182,10 +182,15 @@ fn stand_in(name: &str, fidelity: &str, aliases: &[&str]) -> serde_json::Value {
     })
 }
 
-fn result_json(id: &str, observed: &str, causes: &[serde_json::Value]) -> serde_json::Value {
+fn result_json(
+    id: &str,
+    observed: &str,
+    summary: &str,
+    causes: &[serde_json::Value],
+) -> serde_json::Value {
     serde_json::json!({
         "id": id, "observed": observed, "detail": "x",
-        "fidelity": {"summary": "box", "observed": causes, "configuration": [], "label": "箱を経た"}
+        "fidelity": {"summary": summary, "observed": causes, "configuration": [], "label": "箱を経た"}
     })
 }
 
@@ -247,9 +252,9 @@ fn ranking_reaches_json_and_html_through_build_and_is_escaped() {
     let hostile = stand_in("mailbox", "box", &["<i>mail</i>&co"]);
     let store = stand_in("store", "substitute", &[]);
     let results = vec![
-        result_json("a", "pass", &[hostile.clone(), store.clone()]),
-        result_json("b", "not_observed", std::slice::from_ref(&hostile)),
-        result_json("c", "pass", std::slice::from_ref(&hostile)),
+        result_json("a", "pass", "mixed", &[hostile.clone(), store.clone()]),
+        result_json("b", "not_observed", "box", std::slice::from_ref(&hostile)),
+        result_json("c", "pass", "box", std::slice::from_ref(&hostile)),
     ];
     // 期待する並びは、判定の結果の集計（stand_in_rank::rank）と一致する。
     let parsed: Vec<mugiurushi::trial::CheckResult> =
@@ -273,9 +278,10 @@ fn ranking_reaches_json_and_html_through_build_and_is_escaped() {
     let html = review_report::html(&report).unwrap();
     assert!(html.contains("箱と代用の並び（本物になれば前提が外れる条件の数の順）"));
     assert!(html.contains("&lt;i&gt;mail&lt;/i&gt;&amp;co"));
-    assert!(
-        html.contains("観測の経路上で使った条件：3件（a、b、c）。構成に含むだけの条件：0件（）")
-    );
+    assert!(html.contains("観測の経路上で使った条件：3件（a、b、c）。</li>"));
+    assert!(!html.contains("構成に含むだけの条件：0件"));
+    assert!(!html.contains("。。"));
+    assert!(!html.contains("（）"));
     assert!(html.contains("観測の経路上で使った条件：1件（a）"));
     assert!(html.contains(&format!(
         "mailbox（箱）：{}",
@@ -310,4 +316,28 @@ fn records_without_fidelity_or_targets_have_no_ranking() {
                 .contains("箱と代用の並び")
         );
     }
+}
+
+#[test]
+fn ranking_html_shows_indirect_and_missing_records_outside_the_list() {
+    let store = stand_in("store", "substitute", &[]);
+    let mut via_config = result_json("i", "pass", "through_configuration", &[]);
+    via_config["fidelity"]["configuration"] = serde_json::json!([store.clone()]);
+    let results = vec![
+        result_json("d", "pass", "substitute", std::slice::from_ref(&store)),
+        via_config,
+        serde_json::json!({"id": "old", "observed": "pass", "detail": "x"}),
+    ];
+    let report = built_from_evidence(results);
+    let ranking = serde_json::to_value(&report).unwrap();
+    assert_eq!(
+        first_reference(&ranking)["stand_in_ranking"]["without_record"],
+        1
+    );
+    let html = review_report::html(&report).unwrap();
+    assert!(html.contains("再現度の記録がなく数えなかった判定：1件。<ol>"));
+    assert!(
+        html.contains("観測の経路上で使った条件：1件（d）。構成に含むだけの条件：1件（i）。</li>")
+    );
+    assert!(!html.contains("<ol>再現度"));
 }
